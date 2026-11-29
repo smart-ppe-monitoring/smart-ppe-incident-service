@@ -1,3 +1,4 @@
+import { uuidv7 } from "uuidv7";
 import {
   IncidentRepository,
   incidentRepository,
@@ -231,28 +232,94 @@ export class IncidentService {
   private enrichAssignment<T extends Record<string, any>>(
     assignment: T,
     userMap: Map<string, IncidentSiteUserInfo>,
-  ): T & { assignedToName?: string } {
+    actorFallback?: { id?: string; fullName?: string; email?: string },
+  ): T & { assignedToName?: string; assignedByName?: string } {
     if (!assignment || typeof assignment !== "object") {
       return assignment;
     }
-    const matched =
+    const matchedTo =
       typeof assignment.assignedTo === "string"
         ? userMap.get(assignment.assignedTo)
         : undefined;
     const assignedToName =
-      matched?.fullName?.trim() ||
-      matched?.email?.trim() ||
+      matchedTo?.fullName?.trim() ||
+      matchedTo?.email?.trim() ||
       (typeof assignment.assignedToName === "string"
         ? assignment.assignedToName.trim()
         : "");
 
-    if (!assignedToName) {
+    const matchedBy =
+      typeof assignment.assignedBy === "string"
+        ? userMap.get(assignment.assignedBy)
+        : undefined;
+    const fallbackByName =
+      actorFallback?.id && assignment.assignedBy === actorFallback.id
+        ? actorFallback.fullName?.trim() || actorFallback.email?.trim() || ""
+        : "";
+    const assignedByName =
+      matchedBy?.fullName?.trim() ||
+      matchedBy?.email?.trim() ||
+      fallbackByName ||
+      (typeof assignment.assignedByName === "string"
+        ? assignment.assignedByName.trim()
+        : "");
+
+    if (!assignedToName && !assignedByName) {
       return assignment;
     }
     return {
       ...assignment,
-      assignedToName,
+      ...(assignedToName ? { assignedToName } : {}),
+      ...(assignedByName ? { assignedByName } : {}),
     };
+  }
+
+  private async enrichIncidentsAssignments(
+    incidents: IncidentItemDto[],
+  ): Promise<IncidentItemDto[]> {
+    if (!Array.isArray(incidents) || incidents.length === 0) {
+      return incidents;
+    }
+
+    const siteIdsWithAssignments = Array.from(
+      new Set(
+        incidents
+          .filter(
+            (inc) =>
+              Array.isArray(inc.assignments) &&
+              inc.assignments.length > 0 &&
+              Boolean(inc.siteId),
+          )
+          .map((inc) => inc.siteId),
+      ),
+    );
+
+    if (siteIdsWithAssignments.length === 0) {
+      return incidents;
+    }
+
+    const siteUserMaps = new Map<string, Map<string, IncidentSiteUserInfo>>();
+    await Promise.all(
+      siteIdsWithAssignments.map(async (siteId) => {
+        siteUserMaps.set(siteId, await this.fetchSiteUserMap(siteId));
+      }),
+    );
+
+    return incidents.map((inc) => {
+      if (!Array.isArray(inc.assignments) || inc.assignments.length === 0) {
+        return inc;
+      }
+      const userMap = siteUserMaps.get(inc.siteId);
+      if (!userMap || userMap.size === 0) {
+        return inc;
+      }
+      return {
+        ...inc,
+        assignments: inc.assignments.map((a: any) =>
+          this.enrichAssignment(a, userMap),
+        ),
+      };
+    });
   }
 
   async getIncidentById(id: string, userContext?: IncidentUserContext) {
@@ -423,13 +490,17 @@ export class IncidentService {
       }
     }
 
-    if (
+    const result =
       effectiveQuery.search?.trim() &&
       typeof this.repository.searchFts === "function"
-    ) {
-      return this.repository.searchFts(effectiveQuery, siteFilter);
-    }
-    return this.repository.findAllIncidents(effectiveQuery, siteFilter);
+        ? await this.repository.searchFts(effectiveQuery, siteFilter)
+        : await this.repository.findAllIncidents(effectiveQuery, siteFilter);
+
+    const enrichedData = await this.enrichIncidentsAssignments(result.data);
+    return {
+      ...result,
+      data: enrichedData,
+    };
   }
 
   async getStatusCounts(
@@ -444,6 +515,8 @@ export class IncidentService {
           total: 0,
           pendingReview: 0,
           confirmed: 0,
+          confirmedUnassigned: 0,
+          confirmedAssigned: 0,
           critical: 0,
           resolved: 0,
           closed: 0,
@@ -456,6 +529,8 @@ export class IncidentService {
           total: 0,
           pendingReview: 0,
           confirmed: 0,
+          confirmedUnassigned: 0,
+          confirmedAssigned: 0,
           critical: 0,
           resolved: 0,
           closed: 0,
@@ -721,6 +796,7 @@ export class IncidentService {
       return {
         total: uniqueIds.length,
         assignedCount: 0,
+        batchId: null,
         assignedTo: dto.assignedTo,
         assignedIds: [],
         skippedIds: uniqueIds,
@@ -737,6 +813,7 @@ export class IncidentService {
       return {
         total: uniqueIds.length,
         assignedCount: 0,
+        batchId: null,
         assignedTo: dto.assignedTo,
         assignedIds: [],
         skippedIds: uniqueIds,
@@ -772,6 +849,7 @@ export class IncidentService {
       );
     }
 
+    const batchId = uuidv7();
     const assignedIds = await this.repository.batchAssignIncidents({
       incidents: assignableIncidents.map((inc) => ({
         id: inc.id,
@@ -780,6 +858,7 @@ export class IncidentService {
       assignedTo: dto.assignedTo,
       assignedBy: actorId,
       note: dto.note,
+      batchId,
     });
 
     const assignedSet = new Set(assignedIds);
@@ -818,6 +897,7 @@ export class IncidentService {
     return {
       total: uniqueIds.length,
       assignedCount: assignedIds.length,
+      batchId: assignedIds.length > 0 ? batchId : null,
       assignedTo: dto.assignedTo,
       ...(assignedToName ? { assignedToName } : {}),
       assignedIds,
@@ -929,10 +1009,15 @@ export class IncidentService {
       );
     }
 
-    const assignee = await this.assertAssigneeInSite(
-      incident.siteId,
-      dto.assignedTo,
-    );
+    const userMap = await this.fetchSiteUserMap(incident.siteId);
+    const matchedAssignee = userMap.get(dto.assignedTo);
+    if (!matchedAssignee || matchedAssignee.isActive === false) {
+      throw new AppError(
+        "Người được phân công không tồn tại, không hoạt động hoặc không thuộc công trường của sự cố này",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
 
     const assignment = await this.repository.assignIncident(
       id,
@@ -967,11 +1052,11 @@ export class IncidentService {
         });
     }
 
-    const assignedToName =
-      assignee.fullName?.trim() || assignee.email?.trim() || undefined;
-    return assignedToName
-      ? { ...assignment, assignedToName }
-      : assignment;
+    return this.enrichAssignment(assignment, userMap, {
+      id: actorId,
+      fullName: (userContext as any)?.fullName,
+      email: (userContext as any)?.email,
+    });
   }
 
   async getIncidentAssignments(

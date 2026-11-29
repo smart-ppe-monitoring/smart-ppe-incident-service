@@ -66,6 +66,8 @@ export function registerIncidentOpenApi(): void {
     total: z.number().openapi({ example: 48, description: "Tổng số sự cố thỏa mãn bộ lọc" }),
     pendingReview: z.number().openapi({ example: 6, description: "Số sự cố đang chờ người dùng kiểm duyệt" }),
     confirmed: z.number().openapi({ example: 5, description: "Số sự cố đã xác nhận vi phạm (CONFIRMED)" }),
+    confirmedUnassigned: z.number().openapi({ example: 3, description: "Số sự cố CONFIRMED chưa có phân công ACTIVE" }),
+    confirmedAssigned: z.number().openapi({ example: 2, description: "Số sự cố CONFIRMED đang có phân công ACTIVE" }),
     critical: z.number().openapi({ example: 5, description: "Số sự cố ở mức độ nghiêm trọng CRITICAL" }),
     resolved: z.number().openapi({ example: 37, description: "Số sự cố đã xử lý xong (RESOLVED hoặc CLOSED)" }),
     closed: z.number().openapi({ example: 12, description: "Số sự cố đã đóng hồ sơ (CLOSED)" }),
@@ -192,6 +194,7 @@ export function registerIncidentOpenApi(): void {
               data: z.object({
                 total: z.number(),
                 assignedCount: z.number(),
+                batchId: z.string().uuid().nullable(),
                 assignedTo: z.string().uuid(),
                 assignedToName: z.string().optional(),
                 assignedIds: z.array(z.string().uuid()),

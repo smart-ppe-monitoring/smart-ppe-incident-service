@@ -147,6 +147,8 @@ export interface IncidentQueryDto {
   cameraIds?: string[];
   assignedTo?: string;
   assignedToMe?: boolean;
+  hasActiveAssignment?: boolean;
+  batchId?: string;
   includeAssignments?: boolean;
   includeAllAssignments?: boolean;
   violationType?: ViolationType;
@@ -203,6 +205,7 @@ export interface BatchAssignIncidentsDto {
 export interface BatchAssignResultDto {
   total: number;
   assignedCount: number;
+  batchId?: string | null;
   assignedTo: string;
   assignedToName?: string;
   assignedIds: string[];
@@ -273,6 +276,10 @@ export interface IncidentAssignmentItemDto {
   incidentId: string;
   assignedTo: string;
   assignedToName?: string;
+  assignedBy?: string | null;
+  assignedByName?: string;
+  note?: string | null;
+  batchId?: string | null;
   assignedAt: Date;
   unassignedAt?: Date | null;
   status: AssignmentStatus | string;
@@ -327,6 +334,8 @@ export interface IncidentStatusCountsDto {
   total: number;
   pendingReview: number;
   confirmed: number;
+  confirmedUnassigned: number;
+  confirmedAssigned: number;
   critical: number;
   resolved: number;
   closed: number;

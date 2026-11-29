@@ -2,6 +2,7 @@ import {
   type PrismaClient as IncidentPrismaClient,
   Prisma as IncidentPrisma,
 } from "@prisma/client-incident";
+import { uuidv7 } from "uuidv7";
 import { buildTsQuery } from "../../common/helpers/fts.helper";
 import {
   incidentPrisma,
@@ -204,6 +205,18 @@ export function extractAiTelemetry(incident: Record<string, unknown>): {
   return { confidence, trackId };
 }
 
+export function serializeAssignment<T extends Record<string, unknown>>(
+  assignment: T,
+): T {
+  if (!assignment || typeof assignment !== "object") return assignment;
+  return {
+    ...assignment,
+    assignedBy: assignment.assignedBy ?? null,
+    note: assignment.note ?? null,
+    batchId: assignment.batchId ?? null,
+  };
+}
+
 export function serializeIncident<T extends Record<string, unknown>>(incident: T): T {
   if (!incident || typeof incident !== "object") return incident;
   const clone: Record<string, unknown> = { ...incident };
@@ -212,6 +225,13 @@ export function serializeIncident<T extends Record<string, unknown>>(incident: T
       typeof ev === "object" && ev !== null
         ? serializeEvidence(ev as Record<string, unknown>)
         : ev,
+    );
+  }
+  if (Array.isArray(clone.assignments)) {
+    clone.assignments = clone.assignments.map((a: unknown) =>
+      typeof a === "object" && a !== null
+        ? serializeAssignment(a as Record<string, unknown>)
+        : a,
     );
   }
   const { confidence, trackId } = extractAiTelemetry(clone);
@@ -556,15 +576,37 @@ export class IncidentRepository {
       where.cameraId = { in: query.cameraIds };
     }
 
+    const assignmentFilters: IncidentPrisma.IncidentAssignmentListRelationFilter[] =
+      [];
+
     if (query.assignedTo) {
-      where.assignments = {
+      assignmentFilters.push({
         some: {
           assignedTo: query.assignedTo,
           ...(query.includeAllAssignments === true
             ? {}
             : { status: ASSIGNMENT_STATUS.ACTIVE }),
         },
-      };
+      });
+    }
+    if (query.hasActiveAssignment === true) {
+      assignmentFilters.push({
+        some: { status: ASSIGNMENT_STATUS.ACTIVE },
+      });
+    } else if (query.hasActiveAssignment === false) {
+      assignmentFilters.push({
+        none: { status: ASSIGNMENT_STATUS.ACTIVE },
+      });
+    }
+    if (query.batchId) {
+      assignmentFilters.push({
+        some: { batchId: query.batchId },
+      });
+    }
+    if (assignmentFilters.length === 1) {
+      where.assignments = assignmentFilters[0];
+    } else if (assignmentFilters.length > 1) {
+      where.AND = assignmentFilters.map((assignments) => ({ assignments }));
     }
     if (query.violationType) {
       where.violationType = query.violationType;
@@ -628,7 +670,7 @@ export class IncidentRepository {
       } else {
         where.siteId = { in: [] };
       }
-    } else if (siteFilter && siteFilter.length > 0) {
+    } else if (siteFilter) {
       where.siteId = { in: siteFilter };
     }
 
@@ -658,6 +700,8 @@ export class IncidentRepository {
       total,
       pendingReview,
       confirmed,
+      confirmedUnassigned,
+      confirmedAssigned,
       critical,
       resolved,
       closed,
@@ -674,6 +718,24 @@ export class IncidentRepository {
         where: {
           ...where,
           status: INCIDENT_STATUS.CONFIRMED,
+        },
+      }),
+      this.db.incident.count({
+        where: {
+          ...where,
+          status: INCIDENT_STATUS.CONFIRMED,
+          assignments: {
+            none: { status: ASSIGNMENT_STATUS.ACTIVE },
+          },
+        },
+      }),
+      this.db.incident.count({
+        where: {
+          ...where,
+          status: INCIDENT_STATUS.CONFIRMED,
+          assignments: {
+            some: { status: ASSIGNMENT_STATUS.ACTIVE },
+          },
         },
       }),
       this.db.incident.count({
@@ -706,6 +768,8 @@ export class IncidentRepository {
       total,
       pendingReview,
       confirmed,
+      confirmedUnassigned,
+      confirmedAssigned,
       critical,
       resolved,
       closed,
@@ -929,6 +993,34 @@ export class IncidentRepository {
                 AND ia.assigned_to = ${query.assignedTo}::uuid
                 AND ia.status = ${ASSIGNMENT_STATUS.ACTIVE}
             )`,
+      );
+    }
+
+    if (query.hasActiveAssignment === true) {
+      whereConditions.push(
+        IncidentPrisma.sql`EXISTS (
+          SELECT 1 FROM incident_assignments ia
+          WHERE ia.incident_id = i.id
+            AND ia.status = ${ASSIGNMENT_STATUS.ACTIVE}
+        )`,
+      );
+    } else if (query.hasActiveAssignment === false) {
+      whereConditions.push(
+        IncidentPrisma.sql`NOT EXISTS (
+          SELECT 1 FROM incident_assignments ia
+          WHERE ia.incident_id = i.id
+            AND ia.status = ${ASSIGNMENT_STATUS.ACTIVE}
+        )`,
+      );
+    }
+
+    if (query.batchId) {
+      whereConditions.push(
+        IncidentPrisma.sql`EXISTS (
+          SELECT 1 FROM incident_assignments ia
+          WHERE ia.incident_id = i.id
+            AND ia.batch_id = ${query.batchId}::uuid
+        )`,
       );
     }
 
@@ -1343,6 +1435,7 @@ export class IncidentRepository {
     assignedTo: string;
     assignedBy?: string;
     note?: string;
+    batchId?: string;
   }): Promise<string[]> {
     if (!params.incidents || params.incidents.length === 0) {
       return [];
@@ -1353,6 +1446,14 @@ export class IncidentRepository {
       params.assignedBy && UUID_REGEX.test(params.assignedBy)
         ? params.assignedBy
         : undefined;
+    const effectiveBatchId =
+      params.batchId && UUID_REGEX.test(params.batchId)
+        ? params.batchId
+        : uuidv7();
+    const normalizedNote =
+      typeof params.note === "string" && params.note.trim()
+        ? params.note.trim()
+        : null;
     const assignedIds = params.incidents.map((inc) => inc.id);
     const now = new Date();
 
@@ -1372,6 +1473,9 @@ export class IncidentRepository {
         const assignmentEntries = assignedIds.map((incidentId) => ({
           incidentId,
           assignedTo: validAssigneeId,
+          assignedBy: validAssignedBy ?? null,
+          note: normalizedNote,
+          batchId: effectiveBatchId,
           status: ASSIGNMENT_STATUS.ACTIVE,
         }));
 
@@ -1391,9 +1495,10 @@ export class IncidentRepository {
           payload: {
             incidentId: inc.id,
             siteId: inc.siteId,
+            batchId: effectiveBatchId,
             assignedTo: validAssigneeId,
             ...(validAssignedBy ? { assignedBy: validAssignedBy } : {}),
-            ...(params.note ? { note: params.note } : {}),
+            ...(normalizedNote ? { note: normalizedNote } : {}),
             assignedAt: now.toISOString(),
             timestamp: now.toISOString(),
           },
@@ -1675,6 +1780,10 @@ export class IncidentRepository {
       options?.assignedBy && UUID_REGEX.test(options.assignedBy)
         ? options.assignedBy
         : undefined;
+    const normalizedNote =
+      typeof options?.note === "string" && options.note.trim()
+        ? options.note.trim()
+        : null;
     const now = new Date();
 
     return this.db.$transaction(
@@ -1695,6 +1804,9 @@ export class IncidentRepository {
           data: {
             incidentId,
             assignedTo: validAssigneeId,
+            assignedBy: validAssignedBy ?? null,
+            note: normalizedNote,
+            batchId: null,
             status: ASSIGNMENT_STATUS.ACTIVE,
           },
         });
@@ -1709,7 +1821,7 @@ export class IncidentRepository {
               ...(options?.siteId ? { siteId: options.siteId } : {}),
               assignedTo: validAssigneeId,
               ...(validAssignedBy ? { assignedBy: validAssignedBy } : {}),
-              ...(options?.note ? { note: options.note } : {}),
+              ...(normalizedNote ? { note: normalizedNote } : {}),
               assignedAt:
                 assignment.assignedAt instanceof Date
                   ? assignment.assignedAt.toISOString()
@@ -1720,17 +1832,18 @@ export class IncidentRepository {
           },
         ]);
 
-        return assignment;
+        return serializeAssignment(assignment);
       },
       DEFAULT_INCIDENT_TRANSACTION_OPTIONS,
     );
   }
 
   async findAssignmentsByIncidentId(incidentId: string) {
-    return this.db.incidentAssignment.findMany({
+    const assignments = await this.db.incidentAssignment.findMany({
       where: { incidentId },
       orderBy: { assignedAt: "desc" },
     });
+    return assignments.map((a: any) => serializeAssignment(a));
   }
 
   async isUserAssignedToIncident(incidentId: string, userId: string): Promise<boolean> {

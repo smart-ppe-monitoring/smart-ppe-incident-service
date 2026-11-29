@@ -432,13 +432,25 @@ describe("Batch Review & Date Filter Suite", () => {
     });
 
     describe("Repository Execution", () => {
-      it("should execute 7 parallel count queries with correct filters", async () => {
+      it("should execute 9 parallel count queries with correct filters", async () => {
         const capturedCalls: any[] = [];
         const mockPrisma = {
           incident: {
             count: mock.fn(async (args: any) => {
               capturedCalls.push(args);
               if (args.where?.status === INCIDENT_STATUS.PENDING_REVIEW) return 6;
+              if (
+                args.where?.status === INCIDENT_STATUS.CONFIRMED &&
+                args.where?.assignments?.none
+              ) {
+                return 3;
+              }
+              if (
+                args.where?.status === INCIDENT_STATUS.CONFIRMED &&
+                args.where?.assignments?.some
+              ) {
+                return 1;
+              }
               if (args.where?.status === INCIDENT_STATUS.CONFIRMED) return 4;
               if (args.where?.status === INCIDENT_STATUS.CLOSED) return 12;
               if (args.where?.status === INCIDENT_STATUS.DISMISSED) return 3;
@@ -467,13 +479,15 @@ describe("Batch Review & Date Filter Suite", () => {
           total: 48,
           pendingReview: 6,
           confirmed: 4,
+          confirmedUnassigned: 3,
+          confirmedAssigned: 1,
           critical: 5,
           resolved: 37,
           closed: 12,
           dismissed: 3,
         });
 
-        assert.strictEqual(capturedCalls.length, 7);
+        assert.strictEqual(capturedCalls.length, 9);
         for (const call of capturedCalls) {
           assert.strictEqual(call.where.siteId, siteA);
           assert.strictEqual(call.where.cameraId, validUuid1);
@@ -498,7 +512,7 @@ describe("Batch Review & Date Filter Suite", () => {
 
         await repo.getStatusCounts({ siteId: disallowedSite }, [siteA]);
 
-        assert.strictEqual(capturedCalls.length, 7);
+        assert.strictEqual(capturedCalls.length, 9);
         for (const call of capturedCalls) {
           assert.deepStrictEqual(call.where.siteId, { in: [] });
         }
@@ -570,6 +584,8 @@ describe("Batch Review & Date Filter Suite", () => {
           total: 0,
           pendingReview: 0,
           confirmed: 0,
+          confirmedUnassigned: 0,
+          confirmedAssigned: 0,
           critical: 0,
           resolved: 0,
           closed: 0,
@@ -599,6 +615,8 @@ describe("Batch Review & Date Filter Suite", () => {
           total: 0,
           pendingReview: 0,
           confirmed: 0,
+          confirmedUnassigned: 0,
+          confirmedAssigned: 0,
           critical: 0,
           resolved: 0,
           closed: 0,

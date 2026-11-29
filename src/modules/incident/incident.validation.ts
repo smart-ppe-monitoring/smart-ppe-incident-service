@@ -297,6 +297,8 @@ export const incidentQuerySchema = z.object({
   cameraIds: uuidListQuerySchema,
   assignedTo: uuidSchema.optional(),
   assignedToMe: booleanQuerySchema,
+  hasActiveAssignment: booleanQuerySchema,
+  batchId: uuidSchema.optional(),
   includeAssignments: booleanQuerySchema,
   includeAllAssignments: booleanQuerySchema,
   violationType: z
