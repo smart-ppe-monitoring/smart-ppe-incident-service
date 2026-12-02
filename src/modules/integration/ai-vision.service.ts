@@ -124,33 +124,61 @@ export function normalizeBoundingBox(
 
 function mapViolationType(rawType: string): ViolationType {
   const upper = rawType.trim().toUpperCase();
-  if (upper === VIOLATION_TYPE.NO_HELMET || upper.includes("HELMET")) {
+  if (
+    upper === VIOLATION_TYPE.NO_HELMET ||
+    upper === "NO_HARDHAT" ||
+    upper === "NO_HARD_HAT" ||
+    upper === "HELMET"
+  ) {
     return VIOLATION_TYPE.NO_HELMET;
   }
-  if (upper === VIOLATION_TYPE.NO_VEST || upper.includes("VEST")) {
+  if (
+    upper === VIOLATION_TYPE.NO_VEST ||
+    upper === "SAFETY_VEST" ||
+    upper === "VEST"
+  ) {
     return VIOLATION_TYPE.NO_VEST;
   }
   if (
     upper === VIOLATION_TYPE.RESTRICTED_AREA ||
     upper === "UNAUTHORIZED_ZONE" ||
-    upper.includes("RESTRICT")
+    upper === "RESTRICT"
   ) {
     return VIOLATION_TYPE.RESTRICTED_AREA;
   }
   if (upper === VIOLATION_TYPE.MULTI_VIOLATION) {
     return VIOLATION_TYPE.MULTI_VIOLATION;
   }
-  return VIOLATION_TYPE.NO_HELMET;
+  throw new AppError(
+    `Loại vi phạm AI Vision không được hỗ trợ: '${rawType}'`,
+    422,
+    ERROR_CODE.VALIDATION_ERROR,
+  );
 }
 
 function resolveAggregateViolationType(
   violations: AiVisionViolationPayload["violations"],
 ): ViolationType {
+  if (!violations || violations.length === 0) {
+    throw new AppError(
+      "Sự kiện AI Vision không chứa danh sách vi phạm hợp lệ",
+      422,
+      ERROR_CODE.VALIDATION_ERROR,
+    );
+  }
   const distinct = new Set(violations.map((v) => mapViolationType(v.violationType)));
   if (distinct.size > 1) {
     return VIOLATION_TYPE.MULTI_VIOLATION;
   }
-  return Array.from(distinct)[0] || VIOLATION_TYPE.NO_HELMET;
+  const first = Array.from(distinct)[0];
+  if (!first) {
+    throw new AppError(
+      "Không xác định được loại vi phạm tổng hợp từ AI Vision",
+      422,
+      ERROR_CODE.VALIDATION_ERROR,
+    );
+  }
+  return first;
 }
 
 function resolveHighestSeverity(

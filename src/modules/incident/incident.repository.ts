@@ -247,6 +247,7 @@ export const SYSTEM_ACTOR_UUID = "00000000-0000-0000-0000-000000000000";
 const INCIDENT_LIST_INCLUDE = {
   evidences: {
     take: 1,
+    orderBy: [{ capturedAt: "asc" as const }, { id: "asc" as const }],
     include: { metadata: true },
   },
   assignments: {

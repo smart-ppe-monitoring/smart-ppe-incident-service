@@ -1,4 +1,4 @@
-import { Consumer, Kafka, logLevel } from "kafkajs";
+import { Consumer, Kafka, Producer, logLevel } from "kafkajs";
 import { envConfig } from "../../config/env.config";
 import { AppError } from "../../common/errors/app-error";
 import {
@@ -19,10 +19,20 @@ export interface KafkaIngestResult {
   retryable?: boolean;
 }
 
+export type DlqPublisherFn = (record: {
+  topic: string;
+  originalTopic: string;
+  error: string;
+  rawValue: string;
+  failedAt: string;
+  consumerGroup: string;
+}) => Promise<void>;
+
 const KAFKA_RECONNECT_DELAY_MS = 15_000;
 
 export class AiVisionKafkaConsumer {
   private consumer: Consumer | null = null;
+  private dlqProducer: Producer | null = null;
   private isRunning = false;
   private isStopped = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -32,6 +42,7 @@ export class AiVisionKafkaConsumer {
       AiVisionIntegrationService,
       "ingestEvent"
     > = aiVisionIntegrationService,
+    private readonly dlqPublisher?: DlqPublisherFn,
   ) {}
 
   get status() {
@@ -94,6 +105,44 @@ export class AiVisionKafkaConsumer {
     }
   }
 
+  private async publishToDeadLetterQueue(
+    originalTopic: string,
+    rawValue: string,
+    errorMessage: string,
+  ): Promise<void> {
+    const dlqRecord = {
+      topic: KAFKA_TOPICS.PPE_DEAD_LETTER_QUEUE,
+      originalTopic,
+      error: errorMessage,
+      rawValue,
+      failedAt: new Date().toISOString(),
+      consumerGroup: KAFKA_CONSUMER_GROUPS.INCIDENT_SERVICE,
+    };
+
+    try {
+      if (this.dlqPublisher) {
+        await this.dlqPublisher(dlqRecord);
+        return;
+      }
+      if (!this.dlqProducer) {
+        return;
+      }
+      await this.dlqProducer.send({
+        topic: KAFKA_TOPICS.PPE_DEAD_LETTER_QUEUE,
+        messages: [
+          {
+            value: JSON.stringify(dlqRecord),
+          },
+        ],
+      });
+    } catch (dlqErr: any) {
+      console.error(
+        `[Incident Kafka Consumer] Failed to publish message to DLQ '${KAFKA_TOPICS.PPE_DEAD_LETTER_QUEUE}':`,
+        dlqErr?.message || dlqErr,
+      );
+    }
+  }
+
   async handleMessageValue(rawValue: string): Promise<KafkaIngestResult> {
     const topic =
       envConfig.kafka.violationTopic || KAFKA_TOPICS.PPE_VIOLATION_DETECTED;
@@ -104,8 +153,13 @@ export class AiVisionKafkaConsumer {
           `[Incident Kafka Consumer] Transient error processing message on ${topic}: ${result.error}`,
         );
       }
+      await this.publishToDeadLetterQueue(
+        topic,
+        rawValue,
+        result.error || "Unknown non-retryable ingestion error",
+      );
       console.warn(
-        `[Incident Kafka Consumer] Dropped non-retryable message on ${topic}: ${result.error}`,
+        `[Incident Kafka Consumer] Routed non-retryable message on ${topic} to DLQ: ${result.error}`,
       );
     }
     return result;
@@ -122,6 +176,28 @@ export class AiVisionKafkaConsumer {
       }
     }, KAFKA_RECONNECT_DELAY_MS);
     this.reconnectTimer.unref?.();
+  }
+
+  private async cleanupConnections(): Promise<void> {
+    const c = this.consumer;
+    const p = this.dlqProducer;
+    this.consumer = null;
+    this.dlqProducer = null;
+    this.isRunning = false;
+    if (c) {
+      try {
+        await c.disconnect();
+      } catch {
+        // Ignore disconnect errors during cleanup
+      }
+    }
+    if (p) {
+      try {
+        await p.disconnect();
+      } catch {
+        // Ignore disconnect errors during cleanup
+      }
+    }
   }
 
   async start(): Promise<void> {
@@ -146,6 +222,19 @@ export class AiVisionKafkaConsumer {
       this.consumer = kafka.consumer({
         groupId: KAFKA_CONSUMER_GROUPS.INCIDENT_SERVICE,
       });
+      this.consumer.on(this.consumer.events.CRASH, async ({ payload }) => {
+        console.error(
+          `[Incident Kafka Consumer] Consumer CRASH event (${payload?.error?.message || "unknown error"}). Scheduling reconnect.`,
+        );
+        await this.cleanupConnections();
+        if (!this.isStopped) {
+          this.scheduleReconnect();
+        }
+      });
+      if (!this.dlqPublisher) {
+        this.dlqProducer = kafka.producer();
+        await this.dlqProducer.connect();
+      }
       await this.consumer.connect();
       await this.consumer.subscribe({ topic, fromBeginning: false });
       await this.consumer.run({
@@ -162,8 +251,7 @@ export class AiVisionKafkaConsumer {
       console.warn(
         `[Incident Service] ⚠️ Kafka consumer unavailable (${err?.message || err}). Scheduling reconnect.`,
       );
-      this.isRunning = false;
-      this.consumer = null;
+      await this.cleanupConnections();
       this.scheduleReconnect();
     }
   }
@@ -174,18 +262,7 @@ export class AiVisionKafkaConsumer {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (!this.consumer) {
-      this.isRunning = false;
-      return;
-    }
-    try {
-      await this.consumer.disconnect();
-    } catch {
-      // Ignore disconnect errors during shutdown
-    } finally {
-      this.consumer = null;
-      this.isRunning = false;
-    }
+    await this.cleanupConnections();
   }
 }
 

@@ -88,6 +88,17 @@ export class IncidentService {
     this.identityDirectory = identityDirectory || identityUserDirectory;
   }
 
+  private assertStorageKeySiteScope(
+    storageKey: string,
+    siteId: string,
+    message: string,
+  ): void {
+    const parts = storageKey.split("/");
+    if (parts.length < 3 || !isUuid(parts[1]) || parts[1] !== siteId) {
+      throw new AppError(message, 400, ERROR_CODE.VALIDATION_ERROR);
+    }
+  }
+
   // ── Incident CRUD Operations ───────────────────────────────────────────────
   async createIncident(
     data: CreateIncidentDto,
@@ -100,25 +111,19 @@ export class IncidentService {
     }
 
     if (data.initialEvidence?.storageKey && data.siteId) {
-      const parts = data.initialEvidence.storageKey.split("/");
-      if (parts.length >= 3 && isUuid(parts[1]) && parts[1] !== data.siteId) {
-        throw new AppError(
-          "storageKey của bằng chứng ban đầu không thuộc phạm vi công trường của sự cố",
-          400,
-          ERROR_CODE.VALIDATION_ERROR,
-        );
-      }
+      this.assertStorageKeySiteScope(
+        data.initialEvidence.storageKey,
+        data.siteId,
+        "storageKey của bằng chứng ban đầu không thuộc phạm vi công trường của sự cố",
+      );
     }
 
     if (data.initialReferenceEvidence?.storageKey && data.siteId) {
-      const parts = data.initialReferenceEvidence.storageKey.split("/");
-      if (parts.length >= 3 && isUuid(parts[1]) && parts[1] !== data.siteId) {
-        throw new AppError(
-          "storageKey của ảnh đối chứng ban đầu không thuộc phạm vi công trường của sự cố",
-          400,
-          ERROR_CODE.VALIDATION_ERROR,
-        );
-      }
+      this.assertStorageKeySiteScope(
+        data.initialReferenceEvidence.storageKey,
+        data.siteId,
+        "storageKey của ảnh đối chứng ban đầu không thuộc phạm vi công trường của sự cố",
+      );
     }
 
     const created = await this.repository.createIncident(data, actorId);
@@ -642,8 +647,9 @@ export class IncidentService {
       );
     }
 
-    // SEC-03: Dọn dẹp toàn bộ tệp bằng chứng liên quan trên Object Storage (MinIO/S3)
-    // chỉ khi không còn bản ghi bằng chứng nào khác dùng chung storageKey đó (batch-resolve sharedEvidence)
+    const deleted = await this.repository.deleteIncident(id);
+
+    // SEC-03 / GRP-P2-02: Xóa DB trước, sau đó dọn dẹp tệp MinIO mồ côi best-effort để tránh mất dữ liệu khi xóa DB thất bại
     if (incident.evidences && incident.evidences.length > 0) {
       const incidentEvidenceIds = incident.evidences
         .map((ev: any) => ev.id)
@@ -670,7 +676,7 @@ export class IncidentService {
       );
     }
 
-    return this.repository.deleteIncident(id);
+    return deleted;
   }
 
   // ── Incident Lifecycle Transitions ─────────────────────────────────────────
@@ -1250,16 +1256,12 @@ export class IncidentService {
     }
 
     if (incident.siteId) {
+      this.assertStorageKeySiteScope(
+        dto.storageKey,
+        incident.siteId,
+        "storageKey không thuộc phạm vi công trường của sự cố này",
+      );
       const parts = dto.storageKey.split("/");
-      if (parts.length >= 3 && isUuid(parts[1])) {
-        if (parts[1] !== incident.siteId) {
-          throw new AppError(
-            "storageKey không thuộc phạm vi công trường của sự cố này",
-            400,
-            ERROR_CODE.VALIDATION_ERROR,
-          );
-        }
-      }
       if (parts.length >= 7 && isUuid(parts[6])) {
         if (parts[6] !== incident.id) {
           throw new AppError(
