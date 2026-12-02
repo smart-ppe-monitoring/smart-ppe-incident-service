@@ -697,15 +697,136 @@ export class IncidentRepository {
     return where;
   }
 
+  private buildIncidentSqlWhere(
+    query: IncidentStatusCountsQueryDto,
+    where: IncidentPrisma.IncidentWhereInput,
+  ): { empty: boolean; sqlWhere?: IncidentPrisma.Sql } {
+    if (
+      (where.siteId &&
+        typeof where.siteId === "object" &&
+        Array.isArray((where.siteId as any).in) &&
+        (where.siteId as any).in.length === 0) ||
+      (where.cameraId &&
+        typeof where.cameraId === "object" &&
+        Array.isArray((where.cameraId as any).in) &&
+        (where.cameraId as any).in.length === 0)
+    ) {
+      return { empty: true };
+    }
+
+    const sqlConditions: IncidentPrisma.Sql[] = [IncidentPrisma.sql`1 = 1`];
+    if (typeof where.siteId === "string" && isUuid(where.siteId)) {
+      sqlConditions.push(IncidentPrisma.sql`site_id = ${where.siteId}::uuid`);
+    } else if (
+      where.siteId &&
+      typeof where.siteId === "object" &&
+      Array.isArray((where.siteId as any).in)
+    ) {
+      const validSiteIds = ((where.siteId as any).in as string[]).filter((s) =>
+        isUuid(s),
+      );
+      if (validSiteIds.length === 0) return { empty: true };
+      sqlConditions.push(
+        IncidentPrisma.sql`site_id IN (${IncidentPrisma.join(validSiteIds.map((s) => IncidentPrisma.sql`${s}::uuid`))})`,
+      );
+    }
+
+    if (typeof where.cameraId === "string" && isUuid(where.cameraId)) {
+      sqlConditions.push(IncidentPrisma.sql`camera_id = ${where.cameraId}::uuid`);
+    } else if (
+      where.cameraId &&
+      typeof where.cameraId === "object" &&
+      Array.isArray((where.cameraId as any).in)
+    ) {
+      const validCamIds = ((where.cameraId as any).in as string[]).filter((s) =>
+        isUuid(s),
+      );
+      if (validCamIds.length === 0) return { empty: true };
+      sqlConditions.push(
+        IncidentPrisma.sql`camera_id IN (${IncidentPrisma.join(validCamIds.map((s) => IncidentPrisma.sql`${s}::uuid`))})`,
+      );
+    }
+
+    const fromDate = query.startDate || query.fromDate;
+    const toDate = query.endDate || query.toDate;
+    if (fromDate) {
+      sqlConditions.push(IncidentPrisma.sql`detected_at >= ${new Date(fromDate)}`);
+    }
+    if (toDate) {
+      sqlConditions.push(IncidentPrisma.sql`detected_at <= ${new Date(toDate)}`);
+    }
+
+    return {
+      empty: false,
+      sqlWhere: IncidentPrisma.sql`WHERE ${IncidentPrisma.join(sqlConditions, " AND ")}`,
+    };
+  }
+
   /**
    * Đếm số lượng sự cố vi phạm theo trạng thái và mức độ nghiêm trọng (Dashboard KPI cards)
-   * Tối ưu hóa truy vấn nhẹ và siêu nhanh bằng Prisma count song song có index
+   * Tối ưu bằng 1 truy vấn SQL FILTER aggregate thay vì 9 count() tuần tự/song song.
    */
   async getStatusCounts(
     query: IncidentStatusCountsQueryDto,
     siteFilter?: string[],
   ): Promise<IncidentStatusCountsDto> {
     const where = this.buildStatusCountsWhere(query, siteFilter);
+    const emptyCounts: IncidentStatusCountsDto = {
+      total: 0,
+      pendingReview: 0,
+      confirmed: 0,
+      confirmedUnassigned: 0,
+      confirmedAssigned: 0,
+      critical: 0,
+      resolved: 0,
+      closed: 0,
+      dismissed: 0,
+    };
+
+    if (typeof (this.db as any).$queryRaw === "function") {
+      const sqlFilter = this.buildIncidentSqlWhere(query, where);
+      if (sqlFilter.empty || !sqlFilter.sqlWhere) {
+        return emptyCounts;
+      }
+      const rows = await (this.db as any).$queryRaw`
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE i.status::text = ${INCIDENT_STATUS.PENDING_REVIEW})::int AS "pendingReview",
+          COUNT(*) FILTER (WHERE i.status::text = ${INCIDENT_STATUS.CONFIRMED})::int AS confirmed,
+          COUNT(*) FILTER (
+            WHERE i.status::text = ${INCIDENT_STATUS.CONFIRMED}
+              AND NOT EXISTS (
+                SELECT 1 FROM "incident_assignments" ia
+                WHERE ia.incident_id = i.id AND ia.status::text = ${ASSIGNMENT_STATUS.ACTIVE}
+              )
+          )::int AS "confirmedUnassigned",
+          COUNT(*) FILTER (
+            WHERE i.status::text = ${INCIDENT_STATUS.CONFIRMED}
+              AND EXISTS (
+                SELECT 1 FROM "incident_assignments" ia
+                WHERE ia.incident_id = i.id AND ia.status::text = ${ASSIGNMENT_STATUS.ACTIVE}
+              )
+          )::int AS "confirmedAssigned",
+          COUNT(*) FILTER (WHERE i.severity::text = ${INCIDENT_SEVERITY.CRITICAL})::int AS critical,
+          COUNT(*) FILTER (WHERE i.status::text IN (${INCIDENT_STATUS.RESOLVED}, ${INCIDENT_STATUS.CLOSED}))::int AS resolved,
+          COUNT(*) FILTER (WHERE i.status::text = ${INCIDENT_STATUS.CLOSED})::int AS closed,
+          COUNT(*) FILTER (WHERE i.status::text = ${INCIDENT_STATUS.DISMISSED})::int AS dismissed
+        FROM "incidents" i
+        ${sqlFilter.sqlWhere}
+      `;
+      const row = Array.isArray(rows) ? rows[0] : undefined;
+      return {
+        total: Number(row?.total ?? 0),
+        pendingReview: Number(row?.pendingReview ?? 0),
+        confirmed: Number(row?.confirmed ?? 0),
+        confirmedUnassigned: Number(row?.confirmedUnassigned ?? 0),
+        confirmedAssigned: Number(row?.confirmedAssigned ?? 0),
+        critical: Number(row?.critical ?? 0),
+        resolved: Number(row?.resolved ?? 0),
+        closed: Number(row?.closed ?? 0),
+        dismissed: Number(row?.dismissed ?? 0),
+      };
+    }
 
     const [
       total,
@@ -817,45 +938,13 @@ export class IncidentRepository {
       dailyRollupRows: [],
     };
 
-    if (
-      (where.siteId && typeof where.siteId === "object" && Array.isArray((where.siteId as any).in) && (where.siteId as any).in.length === 0) ||
-      (where.cameraId && typeof where.cameraId === "object" && Array.isArray((where.cameraId as any).in) && (where.cameraId as any).in.length === 0)
-    ) {
+    const sqlFilter = this.buildIncidentSqlWhere(query, where);
+    if (sqlFilter.empty) {
       return emptyResult;
     }
 
-    const sqlConditions: IncidentPrisma.Sql[] = [IncidentPrisma.sql`1 = 1`];
-    if (typeof where.siteId === "string" && isUuid(where.siteId)) {
-      sqlConditions.push(IncidentPrisma.sql`site_id = ${where.siteId}::uuid`);
-    } else if (where.siteId && typeof where.siteId === "object" && Array.isArray((where.siteId as any).in)) {
-      const validSiteIds = ((where.siteId as any).in as string[]).filter((s) => isUuid(s));
-      if (validSiteIds.length === 0) return emptyResult;
-      sqlConditions.push(
-        IncidentPrisma.sql`site_id IN (${IncidentPrisma.join(validSiteIds.map((s) => IncidentPrisma.sql`${s}::uuid`))})`,
-      );
-    }
-
-    if (typeof where.cameraId === "string" && isUuid(where.cameraId)) {
-      sqlConditions.push(IncidentPrisma.sql`camera_id = ${where.cameraId}::uuid`);
-    } else if (where.cameraId && typeof where.cameraId === "object" && Array.isArray((where.cameraId as any).in)) {
-      const validCamIds = ((where.cameraId as any).in as string[]).filter((s) => isUuid(s));
-      if (validCamIds.length === 0) return emptyResult;
-      sqlConditions.push(
-        IncidentPrisma.sql`camera_id IN (${IncidentPrisma.join(validCamIds.map((s) => IncidentPrisma.sql`${s}::uuid`))})`,
-      );
-    }
-
-    const fromDate = query.startDate || query.fromDate;
-    const toDate = query.endDate || query.toDate;
-    if (fromDate) {
-      sqlConditions.push(IncidentPrisma.sql`detected_at >= ${new Date(fromDate)}`);
-    }
-    if (toDate) {
-      sqlConditions.push(IncidentPrisma.sql`detected_at <= ${new Date(toDate)}`);
-    }
-
-    if (typeof this.db.$queryRaw === "function") {
-      const sqlWhere = IncidentPrisma.sql`WHERE ${IncidentPrisma.join(sqlConditions, " AND ")}`;
+    if (typeof this.db.$queryRaw === "function" && sqlFilter.sqlWhere) {
+      const sqlWhere = sqlFilter.sqlWhere;
       const [
         summaryRows,
         severityRows,
