@@ -19,7 +19,6 @@ import {
   requestIdMiddleware,
   requireGatewayOrigin,
 } from "./middlewares/request-id.middleware";
-import { maintenanceGuard } from "./middlewares/maintenance.middleware";
 import { envConfig } from "./config/env.config";
 import { buildOpenApiSpec } from "./config/openapi/openapi.registry";
 import { registerIncidentOpenApi } from "./modules/incident/incident.openapi";
@@ -117,14 +116,12 @@ if (envConfig.nodeEnv !== "production") {
 incidentApp.use(
   "/api/v1/incidents",
   rateLimitMiddleware,
-  maintenanceGuard(),
   requireGatewayOrigin,
   incidentRouter,
 );
 incidentApp.use(
   "/incidents",
   rateLimitMiddleware,
-  maintenanceGuard(),
   requireGatewayOrigin,
   incidentRouter,
 );
@@ -132,14 +129,12 @@ incidentApp.use(
 incidentApp.use(
   "/api/v1/evidences",
   rateLimitMiddleware,
-  maintenanceGuard(),
   requireGatewayOrigin,
   evidenceRouter,
 );
 incidentApp.use(
   "/evidences",
   rateLimitMiddleware,
-  maintenanceGuard(),
   requireGatewayOrigin,
   evidenceRouter,
 );
@@ -147,14 +142,12 @@ incidentApp.use(
 incidentApp.use(
   "/api/v1/integration/ai-vision",
   rateLimitMiddleware,
-  maintenanceGuard(),
   requireGatewayOrigin,
   aiVisionRouter,
 );
 incidentApp.use(
   "/integration/ai-vision",
   rateLimitMiddleware,
-  maintenanceGuard(),
   requireGatewayOrigin,
   aiVisionRouter,
 );

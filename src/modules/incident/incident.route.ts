@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { incidentController } from "./incident.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
+import { maintenanceGuard } from "../../middlewares/maintenance.middleware";
 import { requireInternalServiceToken } from "../../middlewares/internal-auth.middleware";
 import { requirePermission, requireAnyPermission } from "../../middlewares/permission.middleware";
 import { validate } from "../../middlewares/validate.middleware";
@@ -42,6 +43,7 @@ export const incidentRouter = Router();
 incidentRouter.get(
   "/",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_READ),
   validate(incidentQuerySchema, "query"),
   incidentController.findAllIncidents,
@@ -50,6 +52,7 @@ incidentRouter.get(
 incidentRouter.post(
   "/",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_MANAGE),
   validate(createIncidentSchema),
   incidentController.createIncident,
@@ -58,6 +61,7 @@ incidentRouter.post(
 incidentRouter.post(
   "/batch-review",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_REVIEW),
   validate(batchReviewIncidentsSchema),
   incidentController.batchReviewIncidents,
@@ -66,6 +70,7 @@ incidentRouter.post(
 incidentRouter.post(
   "/batch-assign",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_MANAGE),
   validate(batchAssignIncidentsSchema),
   incidentController.batchAssignIncidents,
@@ -74,6 +79,7 @@ incidentRouter.post(
 incidentRouter.post(
   "/batch-resolve",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_UPDATE),
   validate(batchResolveIncidentsSchema),
   incidentController.batchResolveIncidents,
@@ -82,6 +88,7 @@ incidentRouter.post(
 incidentRouter.post(
   "/batch-close",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_MANAGE),
   validate(batchCloseIncidentsSchema),
   incidentController.batchCloseIncidents,
@@ -90,6 +97,7 @@ incidentRouter.post(
 incidentRouter.get(
   "/status-counts",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_READ),
   validate(incidentStatusCountsQuerySchema, "query"),
   incidentController.getStatusCounts,
@@ -98,6 +106,7 @@ incidentRouter.get(
 incidentRouter.get(
   "/feedback-dataset",
   authMiddleware,
+  maintenanceGuard(),
   requireAnyPermission(
     PERMISSIONS.PPE_INCIDENT_READ,
     PERMISSIONS.PPE_AI_METRICS_READ,
@@ -125,6 +134,7 @@ incidentRouter.get(
 incidentRouter.get(
   "/:id",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_READ),
   validate(incidentIdParamSchema, "params"),
   incidentController.findIncidentById,
@@ -133,6 +143,7 @@ incidentRouter.get(
 incidentRouter.put(
   "/:id",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_UPDATE),
   validate(incidentIdParamSchema, "params"),
   validate(updateIncidentSchema),
@@ -142,6 +153,7 @@ incidentRouter.put(
 incidentRouter.delete(
   "/:id",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_DELETE),
   validate(incidentIdParamSchema, "params"),
   incidentController.deleteIncident,
@@ -151,6 +163,7 @@ incidentRouter.delete(
 incidentRouter.post(
   "/:id/review",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_REVIEW),
   validate(incidentIdParamSchema, "params"),
   validate(reviewIncidentSchema),
@@ -160,6 +173,7 @@ incidentRouter.post(
 incidentRouter.post(
   "/:id/resolve",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_UPDATE),
   validate(incidentIdParamSchema, "params"),
   validate(resolveIncidentSchema),
@@ -169,6 +183,7 @@ incidentRouter.post(
 incidentRouter.post(
   "/:id/close",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_MANAGE),
   validate(incidentIdParamSchema, "params"),
   validate(closeIncidentSchema),
@@ -179,6 +194,7 @@ incidentRouter.post(
 incidentRouter.get(
   "/:id/assignments",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_READ),
   validate(incidentIdParamSchema, "params"),
   incidentController.getIncidentAssignments,
@@ -187,6 +203,7 @@ incidentRouter.get(
 incidentRouter.post(
   "/:id/assignments",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_MANAGE),
   validate(incidentIdParamSchema, "params"),
   validate(createIncidentAssignmentSchema),
@@ -196,6 +213,7 @@ incidentRouter.post(
 incidentRouter.get(
   "/:id/comments",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_READ),
   validate(incidentIdParamSchema, "params"),
   incidentController.getIncidentComments,
@@ -204,6 +222,7 @@ incidentRouter.get(
 incidentRouter.post(
   "/:id/comments",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_UPDATE),
   validate(incidentIdParamSchema, "params"),
   validate(createIncidentCommentSchema),
@@ -214,6 +233,7 @@ incidentRouter.post(
 incidentRouter.post(
   "/:id/evidences",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_UPDATE),
   validate(incidentIdParamSchema, "params"),
   validate(createEvidenceSchema),
@@ -227,6 +247,7 @@ export const evidenceRouter = Router();
 evidenceRouter.post(
   "/upload-url",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_UPDATE),
   validate(requestEvidenceUploadUrlSchema),
   incidentController.requestEvidenceUploadUrl,
@@ -236,6 +257,7 @@ evidenceRouter.post(
 evidenceRouter.post(
   "/direct-upload",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_UPDATE),
   uploadImageMiddleware.single("file"),
   validate(directUploadEvidenceSchema),
@@ -245,6 +267,7 @@ evidenceRouter.post(
 evidenceRouter.get(
   "/summary",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_READ),
   validate(evidenceSummaryQuerySchema, "query"),
   incidentController.getEvidencesSummary,
@@ -253,6 +276,7 @@ evidenceRouter.get(
 evidenceRouter.post(
   "/batch-delete",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_DELETE),
   validate(batchDeleteEvidencesSchema),
   incidentController.batchDeleteEvidences,
@@ -261,6 +285,7 @@ evidenceRouter.post(
 evidenceRouter.get(
   "/",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_READ),
   validate(evidenceQuerySchema, "query"),
   incidentController.findAllEvidences,
@@ -269,6 +294,7 @@ evidenceRouter.get(
 evidenceRouter.get(
   "/:id/access-logs",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_READ),
   validate(evidenceIdParamSchema, "params"),
   validate(evidenceAccessLogsQuerySchema, "query"),
@@ -278,6 +304,7 @@ evidenceRouter.get(
 evidenceRouter.get(
   "/:id",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_READ),
   validate(evidenceIdParamSchema, "params"),
   incidentController.findEvidenceById,
@@ -287,6 +314,7 @@ evidenceRouter.get(
 evidenceRouter.get(
   "/:id/download-url",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_READ),
   validate(evidenceIdParamSchema, "params"),
   validate(downloadUrlQuerySchema, "query"),
@@ -297,6 +325,7 @@ evidenceRouter.get(
 evidenceRouter.get(
   "/:id/verify-checksum",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_READ),
   validate(evidenceIdParamSchema, "params"),
   incidentController.verifyEvidenceIntegrity,
@@ -305,6 +334,7 @@ evidenceRouter.get(
 evidenceRouter.delete(
   "/:id",
   authMiddleware,
+  maintenanceGuard(),
   requirePermission(PERMISSIONS.PPE_INCIDENT_DELETE),
   validate(evidenceIdParamSchema, "params"),
   incidentController.deleteEvidence,
