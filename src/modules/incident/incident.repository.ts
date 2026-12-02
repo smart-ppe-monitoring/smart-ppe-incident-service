@@ -18,6 +18,7 @@ import {
   IncidentQueryDto,
   IncidentStatusCountsQueryDto,
   IncidentStatusCountsDto,
+  IncidentAnalyticsSummaryDto,
   FeedbackDatasetQueryDto,
   FeedbackDatasetItemDto,
   FeedbackDatasetLabel,
@@ -654,14 +655,10 @@ export class IncidentRepository {
     };
   }
 
-  /**
-   * Đếm số lượng sự cố vi phạm theo trạng thái và mức độ nghiêm trọng (Dashboard KPI cards)
-   * Tối ưu hóa truy vấn nhẹ và siêu nhanh bằng Prisma count song song có index
-   */
-  async getStatusCounts(
+  private buildStatusCountsWhere(
     query: IncidentStatusCountsQueryDto,
     siteFilter?: string[],
-  ): Promise<IncidentStatusCountsDto> {
+  ): IncidentPrisma.IncidentWhereInput {
     const where: IncidentPrisma.IncidentWhereInput = {};
 
     if (query.siteId) {
@@ -695,6 +692,19 @@ export class IncidentRepository {
         where.detectedAt.lte = new Date(toDate);
       }
     }
+
+    return where;
+  }
+
+  /**
+   * Đếm số lượng sự cố vi phạm theo trạng thái và mức độ nghiêm trọng (Dashboard KPI cards)
+   * Tối ưu hóa truy vấn nhẹ và siêu nhanh bằng Prisma count song song có index
+   */
+  async getStatusCounts(
+    query: IncidentStatusCountsQueryDto,
+    siteFilter?: string[],
+  ): Promise<IncidentStatusCountsDto> {
+    const where = this.buildStatusCountsWhere(query, siteFilter);
 
     const [
       total,
@@ -775,6 +785,448 @@ export class IncidentRepository {
       closed,
       dismissed,
     };
+  }
+
+  /**
+   * Tổng hợp thống kê toàn bộ dữ liệu sự cố phía server (không bị giới hạn cắt cụt ở 1.000 bản ghi)
+   * phục vụ Reporting Service khi chưa có dữ liệu rollup hoặc thực hiện rollup hàng ngày.
+   */
+  async getAnalyticsSummary(
+    query: IncidentStatusCountsQueryDto,
+    siteFilter?: string[],
+  ): Promise<IncidentAnalyticsSummaryDto> {
+    const where = this.buildStatusCountsWhere(query, siteFilter);
+    const emptyResult: IncidentAnalyticsSummaryDto = {
+      totalIncidents: 0,
+      openIncidents: 0,
+      resolvedIncidents: 0,
+      trueViolations: 0,
+      falseAlarms: 0,
+      meanTimeToResolveHours: 0,
+      severityBreakdown: {
+        CRITICAL: { count: 0, resolved: 0, actualMttrMinutes: 0 },
+        HIGH: { count: 0, resolved: 0, actualMttrMinutes: 0 },
+        MEDIUM: { count: 0, resolved: 0, actualMttrMinutes: 0 },
+        LOW: { count: 0, resolved: 0, actualMttrMinutes: 0 },
+      },
+      byViolationType: [],
+      byCamera: [],
+      byDate: [],
+      byHour: [],
+      dailyRollupRows: [],
+    };
+
+    if (
+      (where.siteId && typeof where.siteId === "object" && Array.isArray((where.siteId as any).in) && (where.siteId as any).in.length === 0) ||
+      (where.cameraId && typeof where.cameraId === "object" && Array.isArray((where.cameraId as any).in) && (where.cameraId as any).in.length === 0)
+    ) {
+      return emptyResult;
+    }
+
+    const sqlConditions: IncidentPrisma.Sql[] = [IncidentPrisma.sql`1 = 1`];
+    if (typeof where.siteId === "string" && isUuid(where.siteId)) {
+      sqlConditions.push(IncidentPrisma.sql`site_id = ${where.siteId}::uuid`);
+    } else if (where.siteId && typeof where.siteId === "object" && Array.isArray((where.siteId as any).in)) {
+      const validSiteIds = ((where.siteId as any).in as string[]).filter((s) => isUuid(s));
+      if (validSiteIds.length === 0) return emptyResult;
+      sqlConditions.push(
+        IncidentPrisma.sql`site_id IN (${IncidentPrisma.join(validSiteIds.map((s) => IncidentPrisma.sql`${s}::uuid`))})`,
+      );
+    }
+
+    if (typeof where.cameraId === "string" && isUuid(where.cameraId)) {
+      sqlConditions.push(IncidentPrisma.sql`camera_id = ${where.cameraId}::uuid`);
+    } else if (where.cameraId && typeof where.cameraId === "object" && Array.isArray((where.cameraId as any).in)) {
+      const validCamIds = ((where.cameraId as any).in as string[]).filter((s) => isUuid(s));
+      if (validCamIds.length === 0) return emptyResult;
+      sqlConditions.push(
+        IncidentPrisma.sql`camera_id IN (${IncidentPrisma.join(validCamIds.map((s) => IncidentPrisma.sql`${s}::uuid`))})`,
+      );
+    }
+
+    const fromDate = query.startDate || query.fromDate;
+    const toDate = query.endDate || query.toDate;
+    if (fromDate) {
+      sqlConditions.push(IncidentPrisma.sql`detected_at >= ${new Date(fromDate)}`);
+    }
+    if (toDate) {
+      sqlConditions.push(IncidentPrisma.sql`detected_at <= ${new Date(toDate)}`);
+    }
+
+    if (typeof this.db.$queryRaw === "function") {
+      const sqlWhere = IncidentPrisma.sql`WHERE ${IncidentPrisma.join(sqlConditions, " AND ")}`;
+      const [
+        summaryRows,
+        severityRows,
+        violationRows,
+        cameraRows,
+        dateRows,
+        hourRows,
+        rollupRows,
+      ] = await Promise.all([
+        this.db.$queryRaw<
+          Array<{
+            total_incidents: bigint | number;
+            open_incidents: bigint | number;
+            resolved_incidents: bigint | number;
+            true_violations: bigint | number;
+            false_alarms: bigint | number;
+            avg_mttr_hours: number | null;
+          }>
+        >`
+          SELECT
+            COUNT(*)::bigint AS total_incidents,
+            COUNT(*) FILTER (WHERE status = 'PENDING_REVIEW')::bigint AS open_incidents,
+            COUNT(*) FILTER (WHERE status IN ('RESOLVED', 'CLOSED'))::bigint AS resolved_incidents,
+            COUNT(*) FILTER (WHERE status = 'CONFIRMED')::bigint AS true_violations,
+            COUNT(*) FILTER (WHERE status = 'DISMISSED')::bigint AS false_alarms,
+            AVG(EXTRACT(EPOCH FROM (resolved_at - detected_at)) / 3600.0)
+              FILTER (WHERE status IN ('RESOLVED', 'CLOSED') AND resolved_at IS NOT NULL AND resolved_at >= detected_at) AS avg_mttr_hours
+          FROM incidents
+          ${sqlWhere}
+        `,
+        this.db.$queryRaw<
+          Array<{
+            severity: string;
+            total_count: bigint | number;
+            resolved_count: bigint | number;
+            avg_mttr_minutes: number | null;
+          }>
+        >`
+          SELECT
+            UPPER(severity) AS severity,
+            COUNT(*)::bigint AS total_count,
+            COUNT(*) FILTER (WHERE status IN ('RESOLVED', 'CLOSED'))::bigint AS resolved_count,
+            AVG(EXTRACT(EPOCH FROM (resolved_at - detected_at)) / 60.0)
+              FILTER (WHERE status IN ('RESOLVED', 'CLOSED') AND resolved_at IS NOT NULL AND resolved_at >= detected_at) AS avg_mttr_minutes
+          FROM incidents
+          ${sqlWhere}
+          GROUP BY UPPER(severity)
+        `,
+        this.db.$queryRaw<
+          Array<{
+            violation_type: string;
+            severity: string;
+            total_count: bigint | number;
+          }>
+        >`
+          SELECT
+            violation_type,
+            UPPER(severity) AS severity,
+            COUNT(*)::bigint AS total_count
+          FROM incidents
+          ${sqlWhere}
+          GROUP BY violation_type, UPPER(severity)
+        `,
+        this.db.$queryRaw<
+          Array<{
+            camera_id: string | null;
+            total_violations: bigint | number;
+            confirmed_count: bigint | number;
+            false_alarm_count: bigint | number;
+            resolved_count: bigint | number;
+          }>
+        >`
+          SELECT
+            camera_id::text AS camera_id,
+            COUNT(*)::bigint AS total_violations,
+            COUNT(*) FILTER (WHERE status = 'CONFIRMED')::bigint AS confirmed_count,
+            COUNT(*) FILTER (WHERE status = 'DISMISSED')::bigint AS false_alarm_count,
+            COUNT(*) FILTER (WHERE status IN ('RESOLVED', 'CLOSED'))::bigint AS resolved_count
+          FROM incidents
+          ${sqlWhere}
+          GROUP BY camera_id
+        `,
+        this.db.$queryRaw<
+          Array<{
+            stat_date: string;
+            total_incidents: bigint | number;
+            true_violations: bigint | number;
+            false_alarms: bigint | number;
+            resolved_count: bigint | number;
+          }>
+        >`
+          SELECT
+            TO_CHAR(detected_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS stat_date,
+            COUNT(*)::bigint AS total_incidents,
+            COUNT(*) FILTER (WHERE status = 'CONFIRMED')::bigint AS true_violations,
+            COUNT(*) FILTER (WHERE status = 'DISMISSED')::bigint AS false_alarms,
+            COUNT(*) FILTER (WHERE status IN ('RESOLVED', 'CLOSED'))::bigint AS resolved_count
+          FROM incidents
+          ${sqlWhere}
+          GROUP BY TO_CHAR(detected_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+          ORDER BY stat_date ASC
+        `,
+        this.db.$queryRaw<
+          Array<{
+            hour: number;
+            severity: string;
+            total_count: bigint | number;
+          }>
+        >`
+          SELECT
+            EXTRACT(HOUR FROM (detected_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS hour,
+            UPPER(severity) AS severity,
+            COUNT(*)::bigint AS total_count
+          FROM incidents
+          ${sqlWhere}
+          GROUP BY 1, UPPER(severity)
+        `,
+        this.db.$queryRaw<
+          Array<{
+            camera_id: string | null;
+            violation_type: string;
+            severity: string;
+            total_count: bigint | number;
+            confirmed_count: bigint | number;
+            resolved_count: bigint | number;
+            false_alarm_count: bigint | number;
+          }>
+        >`
+          SELECT
+            camera_id::text AS camera_id,
+            violation_type,
+            UPPER(severity) AS severity,
+            COUNT(*)::bigint AS total_count,
+            COUNT(*) FILTER (WHERE status = 'CONFIRMED')::bigint AS confirmed_count,
+            COUNT(*) FILTER (WHERE status IN ('RESOLVED', 'CLOSED'))::bigint AS resolved_count,
+            COUNT(*) FILTER (WHERE status = 'DISMISSED')::bigint AS false_alarm_count
+          FROM incidents
+          ${sqlWhere}
+          GROUP BY camera_id, violation_type, UPPER(severity)
+        `,
+      ]);
+
+      const sRow = summaryRows[0];
+      const result: IncidentAnalyticsSummaryDto = {
+        ...emptyResult,
+        totalIncidents: Number(sRow?.total_incidents ?? 0),
+        openIncidents: Number(sRow?.open_incidents ?? 0),
+        resolvedIncidents: Number(sRow?.resolved_incidents ?? 0),
+        trueViolations: Number(sRow?.true_violations ?? 0),
+        falseAlarms: Number(sRow?.false_alarms ?? 0),
+        meanTimeToResolveHours:
+          sRow?.avg_mttr_hours !== null && sRow?.avg_mttr_hours !== undefined
+            ? Number(Number(sRow.avg_mttr_hours).toFixed(2))
+            : 0,
+        byViolationType: violationRows.map((r: any) => ({
+          violationType: r.violation_type,
+          severity: r.severity,
+          count: Number(r.total_count ?? 0),
+        })),
+        byCamera: cameraRows
+          .filter((r: any) => Boolean(r.camera_id))
+          .map((r: any) => ({
+            cameraId: String(r.camera_id),
+            totalViolations: Number(r.total_violations ?? 0),
+            confirmedCount: Number(r.confirmed_count ?? 0),
+            falseAlarmCount: Number(r.false_alarm_count ?? 0),
+            resolvedCount: Number(r.resolved_count ?? 0),
+          })),
+        byDate: dateRows.map((r: any) => ({
+          date: r.stat_date,
+          totalIncidents: Number(r.total_incidents ?? 0),
+          trueViolations: Number(r.true_violations ?? 0),
+          falseAlarms: Number(r.false_alarms ?? 0),
+          resolvedCount: Number(r.resolved_count ?? 0),
+        })),
+        byHour: hourRows.map((r: any) => ({
+          hour: Number(r.hour ?? 0),
+          severity: r.severity,
+          count: Number(r.total_count ?? 0),
+        })),
+        dailyRollupRows: rollupRows.map((r: any) => ({
+          cameraId: r.camera_id ? String(r.camera_id) : null,
+          violationType: r.violation_type,
+          severity: r.severity,
+          totalCount: Number(r.total_count ?? 0),
+          confirmedCount: Number(r.confirmed_count ?? 0),
+          resolvedCount: Number(r.resolved_count ?? 0),
+          falseAlarmCount: Number(r.false_alarm_count ?? 0),
+        })),
+      };
+
+      for (const r of severityRows) {
+        const sev = String(r.severity || "").toUpperCase();
+        if (sev in result.severityBreakdown) {
+          const key = sev as keyof IncidentAnalyticsSummaryDto["severityBreakdown"];
+          result.severityBreakdown[key] = {
+            count: Number(r.total_count ?? 0),
+            resolved: Number(r.resolved_count ?? 0),
+            actualMttrMinutes:
+              r.avg_mttr_minutes !== null && r.avg_mttr_minutes !== undefined
+                ? Number(Number(r.avg_mttr_minutes).toFixed(1))
+                : 0,
+          };
+        }
+      }
+
+      return result;
+    }
+
+    // Fallback cho mock DB trong unit tests (không giới hạn 1.000 dòng)
+    const rows =
+      typeof this.db.incident?.findMany === "function"
+        ? await this.db.incident.findMany({
+            where,
+            select: {
+              cameraId: true,
+              violationType: true,
+              severity: true,
+              status: true,
+              detectedAt: true,
+              resolvedAt: true,
+            },
+          })
+        : [];
+
+    let totalMttrHours = 0;
+    let totalMttrCount = 0;
+    const sevStats: Record<
+      keyof IncidentAnalyticsSummaryDto["severityBreakdown"],
+      { count: number; resolved: number; mttrMinSum: number; mttrCount: number }
+    > = {
+      CRITICAL: { count: 0, resolved: 0, mttrMinSum: 0, mttrCount: 0 },
+      HIGH: { count: 0, resolved: 0, mttrMinSum: 0, mttrCount: 0 },
+      MEDIUM: { count: 0, resolved: 0, mttrMinSum: 0, mttrCount: 0 },
+      LOW: { count: 0, resolved: 0, mttrMinSum: 0, mttrCount: 0 },
+    };
+
+    const violationMap = new Map<string, { violationType: string; severity: string; count: number }>();
+    const cameraMap = new Map<string, { cameraId: string; totalViolations: number; confirmedCount: number; falseAlarmCount: number; resolvedCount: number }>();
+    const dateMap = new Map<string, { date: string; totalIncidents: number; trueViolations: number; falseAlarms: number; resolvedCount: number }>();
+    const hourMap = new Map<string, { hour: number; severity: string; count: number }>();
+    const rollupMap = new Map<string, { cameraId: string | null; violationType: string; severity: string; totalCount: number; confirmedCount: number; resolvedCount: number; falseAlarmCount: number }>();
+
+    for (const row of rows) {
+      emptyResult.totalIncidents++;
+      const status = String(row.status || "").toUpperCase();
+      const severity = String(row.severity || "MEDIUM").toUpperCase();
+      const violationType = String(row.violationType || "NO_HELMET");
+      const cameraId = typeof row.cameraId === "string" && row.cameraId.trim() ? row.cameraId.trim() : null;
+
+      if (status === INCIDENT_STATUS.PENDING_REVIEW) emptyResult.openIncidents++;
+      else if (status === INCIDENT_STATUS.CONFIRMED) emptyResult.trueViolations++;
+      else if (status === INCIDENT_STATUS.DISMISSED) emptyResult.falseAlarms++;
+      else if (status === INCIDENT_STATUS.RESOLVED || status === INCIDENT_STATUS.CLOSED) {
+        emptyResult.resolvedIncidents++;
+      }
+
+      if (severity in sevStats) {
+        const sKey = severity as keyof typeof sevStats;
+        sevStats[sKey].count++;
+        if (status === INCIDENT_STATUS.RESOLVED || status === INCIDENT_STATUS.CLOSED) {
+          sevStats[sKey].resolved++;
+        }
+      }
+
+      if (
+        (status === INCIDENT_STATUS.RESOLVED || status === INCIDENT_STATUS.CLOSED) &&
+        row.detectedAt &&
+        row.resolvedAt
+      ) {
+        const diffMs = new Date(row.resolvedAt).getTime() - new Date(row.detectedAt).getTime();
+        if (Number.isFinite(diffMs) && diffMs >= 0) {
+          totalMttrHours += diffMs / (1000 * 3600);
+          totalMttrCount++;
+          if (severity in sevStats) {
+            const sKey = severity as keyof typeof sevStats;
+            sevStats[sKey].mttrMinSum += diffMs / (1000 * 60);
+            sevStats[sKey].mttrCount++;
+          }
+        }
+      }
+
+      const vKey = `${violationType}::${severity}`;
+      const vEntry = violationMap.get(vKey) || { violationType, severity, count: 0 };
+      vEntry.count++;
+      violationMap.set(vKey, vEntry);
+
+      if (cameraId) {
+        const cEntry = cameraMap.get(cameraId) || {
+          cameraId,
+          totalViolations: 0,
+          confirmedCount: 0,
+          falseAlarmCount: 0,
+          resolvedCount: 0,
+        };
+        cEntry.totalViolations++;
+        if (status === INCIDENT_STATUS.CONFIRMED) cEntry.confirmedCount++;
+        else if (status === INCIDENT_STATUS.DISMISSED) cEntry.falseAlarmCount++;
+        else if (status === INCIDENT_STATUS.RESOLVED || status === INCIDENT_STATUS.CLOSED) {
+          cEntry.resolvedCount++;
+        }
+        cameraMap.set(cameraId, cEntry);
+      }
+
+      if (row.detectedAt) {
+        const vnDate = new Date(new Date(row.detectedAt).getTime() + 7 * 3600 * 1000);
+        if (!Number.isNaN(vnDate.getTime())) {
+          const dateKey = vnDate.toISOString().slice(0, 10);
+          const hour = vnDate.getUTCHours();
+
+          const dEntry = dateMap.get(dateKey) || {
+            date: dateKey,
+            totalIncidents: 0,
+            trueViolations: 0,
+            falseAlarms: 0,
+            resolvedCount: 0,
+          };
+          dEntry.totalIncidents++;
+          if (status === INCIDENT_STATUS.CONFIRMED) dEntry.trueViolations++;
+          else if (status === INCIDENT_STATUS.DISMISSED) dEntry.falseAlarms++;
+          else if (status === INCIDENT_STATUS.RESOLVED || status === INCIDENT_STATUS.CLOSED) {
+            dEntry.resolvedCount++;
+          }
+          dateMap.set(dateKey, dEntry);
+
+          const hKey = `${hour}::${severity}`;
+          const hEntry = hourMap.get(hKey) || { hour, severity, count: 0 };
+          hEntry.count++;
+          hourMap.set(hKey, hEntry);
+        }
+      }
+
+      const rKey = `${cameraId ?? "null"}::${violationType}::${severity}`;
+      const rEntry = rollupMap.get(rKey) || {
+        cameraId,
+        violationType,
+        severity,
+        totalCount: 0,
+        confirmedCount: 0,
+        resolvedCount: 0,
+        falseAlarmCount: 0,
+      };
+      rEntry.totalCount++;
+      if (status === INCIDENT_STATUS.CONFIRMED) rEntry.confirmedCount++;
+      else if (status === INCIDENT_STATUS.DISMISSED) rEntry.falseAlarmCount++;
+      else if (status === INCIDENT_STATUS.RESOLVED || status === INCIDENT_STATUS.CLOSED) {
+        rEntry.resolvedCount++;
+      }
+      rollupMap.set(rKey, rEntry);
+    }
+
+    emptyResult.meanTimeToResolveHours =
+      totalMttrCount > 0 ? Number((totalMttrHours / totalMttrCount).toFixed(2)) : 0;
+    for (const key of Object.keys(sevStats) as Array<keyof typeof sevStats>) {
+      emptyResult.severityBreakdown[key] = {
+        count: sevStats[key].count,
+        resolved: sevStats[key].resolved,
+        actualMttrMinutes:
+          sevStats[key].mttrCount > 0
+            ? Number((sevStats[key].mttrMinSum / sevStats[key].mttrCount).toFixed(1))
+            : 0,
+      };
+    }
+    emptyResult.byViolationType = Array.from(violationMap.values());
+    emptyResult.byCamera = Array.from(cameraMap.values());
+    emptyResult.byDate = Array.from(dateMap.values()).sort((a, b) =>
+      a.date.localeCompare(b.date),
+    );
+    emptyResult.byHour = Array.from(hourMap.values());
+    emptyResult.dailyRollupRows = Array.from(rollupMap.values());
+
+    return emptyResult;
   }
 
   /**
@@ -1162,10 +1614,45 @@ export class IncidentRepository {
           updateData.resolvedAt = params.resolvedAt;
         }
 
-        const incident = await tx.incident.update({
-          where: { id: params.incidentId },
-          data: updateData,
-        });
+        let incident: any = null;
+        if (typeof tx.incident?.updateMany === "function") {
+          // INC-P1-01: Conditional optimistic state guard ngăn chặn race condition READ COMMITTED ghi đè trạng thái
+          const updated = await tx.incident.updateMany({
+            where: {
+              id: params.incidentId,
+              status: params.oldStatus,
+            },
+            data: updateData,
+          });
+          if (!updated || updated.count === 0) {
+            throw new AppError(
+              "Trạng thái sự cố đã được thay đổi bởi thao tác khác, vui lòng tải lại",
+              409,
+              ERROR_CODE.INVALID_STATUS_TRANSITION,
+            );
+          }
+          incident = await tx.incident.findUnique({
+            where: { id: params.incidentId },
+            select: {
+              id: true,
+              siteId: true,
+              violationId: true,
+              status: true,
+            },
+          });
+          if (!incident) {
+            throw new AppError(
+              "Không tìm thấy sự cố an toàn PPE",
+              404,
+              ERROR_CODE.NOT_FOUND,
+            );
+          }
+        } else {
+          incident = await tx.incident.update({
+            where: { id: params.incidentId },
+            data: updateData,
+          });
+        }
 
         const validActorId = normalizeActorUuid(params.changedBy, false);
         await tx.incidentStatusHistory.create({
@@ -1303,10 +1790,24 @@ export class IncidentRepository {
 
         const validIds = pendingIncidents.map((i: any) => i.id);
 
-        await tx.incident.updateMany({
-          where: { id: { in: validIds } },
+        const updateResult = await tx.incident.updateMany({
+          where: {
+            id: { in: validIds },
+            status: INCIDENT_STATUS.PENDING_REVIEW,
+          },
           data: { status: newStatus },
         });
+        if (
+          updateResult &&
+          typeof updateResult.count === "number" &&
+          updateResult.count !== validIds.length
+        ) {
+          throw new AppError(
+            "Một số sự cố đã thay đổi trạng thái đồng thời, vui lòng tải lại và thử lại",
+            409,
+            ERROR_CODE.INVALID_STATUS_TRANSITION,
+          );
+        }
 
         const historyEntries = pendingIncidents.map((inc: any) => ({
           incidentId: inc.id,
@@ -1615,10 +2116,24 @@ export class IncidentRepository {
         const validIds = confirmedIncidents.map((inc: any) => inc.id as string);
         const resolvedSet = new Set(validIds);
 
-        await tx.incident.updateMany({
-          where: { id: { in: validIds } },
+        const updateResult = await tx.incident.updateMany({
+          where: {
+            id: { in: validIds },
+            status: INCIDENT_STATUS.CONFIRMED,
+          },
           data: { status: INCIDENT_STATUS.RESOLVED, resolvedAt: now },
         });
+        if (
+          updateResult &&
+          typeof updateResult.count === "number" &&
+          updateResult.count !== validIds.length
+        ) {
+          throw new AppError(
+            "Một số sự cố đã thay đổi trạng thái đồng thời, vui lòng tải lại và thử lại",
+            409,
+            ERROR_CODE.INVALID_STATUS_TRANSITION,
+          );
+        }
 
         if (params.sharedEvidence) {
           const shared = params.sharedEvidence;
@@ -1765,10 +2280,26 @@ export class IncidentRepository {
         const validIds = closableIncidents.map((inc: any) => inc.id as string);
         const closedSet = new Set(validIds);
 
-        await tx.incident.updateMany({
-          where: { id: { in: validIds } },
+        const updateResult = await tx.incident.updateMany({
+          where: {
+            id: { in: validIds },
+            status: {
+              in: [INCIDENT_STATUS.RESOLVED, INCIDENT_STATUS.DISMISSED],
+            },
+          },
           data: { status: INCIDENT_STATUS.CLOSED },
         });
+        if (
+          updateResult &&
+          typeof updateResult.count === "number" &&
+          updateResult.count !== validIds.length
+        ) {
+          throw new AppError(
+            "Một số sự cố đã thay đổi trạng thái đồng thời, vui lòng tải lại và thử lại",
+            409,
+            ERROR_CODE.INVALID_STATUS_TRANSITION,
+          );
+        }
 
         await this.createStatusHistoryEntries(
           tx,

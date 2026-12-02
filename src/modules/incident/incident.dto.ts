@@ -351,6 +351,60 @@ export interface IncidentStatusCountsDto {
   dismissed: number;
 }
 
+export interface IncidentAnalyticsSeverityItemDto {
+  count: number;
+  resolved: number;
+  actualMttrMinutes: number;
+}
+
+export interface IncidentAnalyticsSummaryDto {
+  totalIncidents: number;
+  openIncidents: number;
+  resolvedIncidents: number;
+  trueViolations: number;
+  falseAlarms: number;
+  meanTimeToResolveHours: number;
+  severityBreakdown: {
+    CRITICAL: IncidentAnalyticsSeverityItemDto;
+    HIGH: IncidentAnalyticsSeverityItemDto;
+    MEDIUM: IncidentAnalyticsSeverityItemDto;
+    LOW: IncidentAnalyticsSeverityItemDto;
+  };
+  byViolationType: Array<{
+    violationType: string;
+    severity: string;
+    count: number;
+  }>;
+  byCamera: Array<{
+    cameraId: string;
+    totalViolations: number;
+    confirmedCount: number;
+    falseAlarmCount: number;
+    resolvedCount: number;
+  }>;
+  byDate: Array<{
+    date: string;
+    totalIncidents: number;
+    trueViolations: number;
+    falseAlarms: number;
+    resolvedCount: number;
+  }>;
+  byHour: Array<{
+    hour: number;
+    severity: string;
+    count: number;
+  }>;
+  dailyRollupRows: Array<{
+    cameraId: string | null;
+    violationType: string;
+    severity: string;
+    totalCount: number;
+    confirmedCount: number;
+    resolvedCount: number;
+    falseAlarmCount: number;
+  }>;
+}
+
 export type FeedbackDatasetLabel = "TRUE_VIOLATION" | "FALSE_ALARM";
 
 export interface FeedbackDatasetQueryDto {

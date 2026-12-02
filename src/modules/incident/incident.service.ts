@@ -27,6 +27,7 @@ import {
   IncidentUserContext,
   IncidentStatusCountsQueryDto,
   IncidentStatusCountsDto,
+  IncidentAnalyticsSummaryDto,
   FeedbackDatasetQueryDto,
   FeedbackDatasetItemDto,
   IncidentItemDto,
@@ -540,6 +541,43 @@ export class IncidentService {
     }
 
     return this.repository.getStatusCounts(query, siteFilter);
+  }
+
+  async getAnalyticsSummary(
+    query: IncidentStatusCountsQueryDto,
+    userContext?: IncidentUserContext,
+  ): Promise<IncidentAnalyticsSummaryDto> {
+    const siteFilter = this.resolveAllowedSiteIds(userContext);
+    const emptySummary: IncidentAnalyticsSummaryDto = {
+      totalIncidents: 0,
+      openIncidents: 0,
+      resolvedIncidents: 0,
+      trueViolations: 0,
+      falseAlarms: 0,
+      meanTimeToResolveHours: 0,
+      severityBreakdown: {
+        CRITICAL: { count: 0, resolved: 0, actualMttrMinutes: 0 },
+        HIGH: { count: 0, resolved: 0, actualMttrMinutes: 0 },
+        MEDIUM: { count: 0, resolved: 0, actualMttrMinutes: 0 },
+        LOW: { count: 0, resolved: 0, actualMttrMinutes: 0 },
+      },
+      byViolationType: [],
+      byCamera: [],
+      byDate: [],
+      byHour: [],
+      dailyRollupRows: [],
+    };
+
+    if (siteFilter !== undefined) {
+      if (siteFilter.length === 0) {
+        return emptySummary;
+      }
+      if (query.siteId && !siteFilter.includes(query.siteId)) {
+        return emptySummary;
+      }
+    }
+
+    return this.repository.getAnalyticsSummary(query, siteFilter);
   }
 
   async getFeedbackDataset(
@@ -1592,35 +1630,75 @@ export class IncidentService {
       );
     }
 
+    const sanitizedOriginalName =
+      typeof file.originalname === "string" ? file.originalname.trim() : "";
+    if (!sanitizedOriginalName || sanitizedOriginalName.length > 255) {
+      throw new AppError(
+        "Tên tệp tải lên không hợp lệ hoặc vượt quá 255 ký tự",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    const normalizedMime = (file.mimetype || "").split(";")[0].trim().toLowerCase();
+    if (
+      normalizedMime.includes("svg") ||
+      normalizedMime.endsWith("+xml") ||
+      (dto.evidenceType !== EVIDENCE_TYPE.VIDEO_CLIP &&
+        !normalizedMime.startsWith("image/"))
+    ) {
+      throw new AppError(
+        "Định dạng tệp tải lên không được hỗ trợ hoặc không an toàn",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    // 1. Xác thực và trích xuất metadata hình ảnh bằng Sharp TRƯỚC khi đẩy lên storage
+    let width: number | null = null;
+    let height: number | null = null;
+    if (normalizedMime.startsWith("image/")) {
+      const { metadata } = await imageProcessingService.validateImageBuffer(
+        file.buffer,
+      );
+      const safeRasterFormats = new Set([
+        "jpeg",
+        "jpg",
+        "png",
+        "webp",
+        "avif",
+        "gif",
+        "tiff",
+        "tif",
+        "heif",
+        "heic",
+      ]);
+      const detectedFormat = (metadata.format || "").toLowerCase();
+      if (!safeRasterFormats.has(detectedFormat)) {
+        throw new AppError(
+          `Định dạng hình ảnh '${detectedFormat || "unknown"}' không được phép tải lên`,
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        );
+      }
+      width = metadata.width ?? null;
+      height = metadata.height ?? null;
+    }
+
     const storageKey = this.storage.generateStorageKey({
       siteId: incident.siteId,
       cameraId: dto.cameraId,
       incidentId: dto.incidentId,
       evidenceType: dto.evidenceType,
-      originalFileName: file.originalname,
+      originalFileName: sanitizedOriginalName,
     });
 
-    // 1. Đẩy buffer lên Object Storage (MinIO / S3) và tính SHA-256
+    // 2. Đẩy buffer đã xác thực lên Object Storage (MinIO / S3) và tính SHA-256
     const uploadResult = await this.storage.uploadBuffer(
       storageKey,
       file.buffer,
-      file.mimetype,
+      normalizedMime || file.mimetype,
     );
-
-    // 2. Trích xuất metadata hình ảnh bằng Sharp nếu là tệp ảnh
-    let width: number | null = null;
-    let height: number | null = null;
-    if (file.mimetype.toLowerCase().startsWith("image/")) {
-      try {
-        const { metadata } = await imageProcessingService.validateImageBuffer(
-          file.buffer,
-        );
-        width = metadata.width ?? null;
-        height = metadata.height ?? null;
-      } catch {
-        // Bỏ qua nếu là định dạng ảnh đặc biệt không hỗ trợ đo đạc kích thước
-      }
-    }
 
     // 3. Lưu bản ghi bằng chứng vào CSDL ppe_incident_db
     return this.repository.createEvidence({
@@ -1628,8 +1706,8 @@ export class IncidentService {
       cameraId: dto.cameraId,
       evidenceType: dto.evidenceType,
       storageKey,
-      fileName: file.originalname,
-      mimeType: file.mimetype,
+      fileName: sanitizedOriginalName,
+      mimeType: normalizedMime || file.mimetype,
       fileSize: uploadResult.fileSize,
       capturedAt: dto.capturedAt || new Date(),
       metadata: {

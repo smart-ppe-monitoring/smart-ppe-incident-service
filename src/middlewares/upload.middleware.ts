@@ -18,9 +18,22 @@ export const uploadImageMiddleware = multer({
     files: 1,
   },
   fileFilter: (_req, file, cb) => {
+    const originalName = typeof file.originalname === "string" ? file.originalname.trim() : "";
+    if (!originalName || originalName.length > 255) {
+      cb(
+        new AppError(
+          "Tên tệp tải lên không hợp lệ hoặc vượt quá 255 ký tự",
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        ),
+      );
+      return;
+    }
+
+    const normalizedMime = (file.mimetype || "").split(";")[0].trim().toLowerCase();
     const isSupported = (
       SUPPORTED_IMAGE_MIME_TYPES as readonly string[]
-    ).includes(file.mimetype.toLowerCase());
+    ).includes(normalizedMime);
     if (isSupported) {
       cb(null, true);
     } else {

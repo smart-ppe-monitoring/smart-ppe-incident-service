@@ -104,6 +104,25 @@ incidentRouter.get(
 );
 
 incidentRouter.get(
+  "/analytics-summary",
+  authMiddleware,
+  maintenanceGuard(),
+  requireAnyPermission(
+    PERMISSIONS.PPE_INCIDENT_READ,
+    PERMISSIONS.PPE_REPORTING_READ,
+  ),
+  validate(incidentStatusCountsQuerySchema, "query"),
+  incidentController.getAnalyticsSummary,
+);
+
+incidentRouter.get(
+  "/internal/analytics-summary",
+  requireInternalServiceToken,
+  validate(incidentStatusCountsQuerySchema, "query"),
+  incidentController.getAnalyticsSummary,
+);
+
+incidentRouter.get(
   "/feedback-dataset",
   authMiddleware,
   maintenanceGuard(),

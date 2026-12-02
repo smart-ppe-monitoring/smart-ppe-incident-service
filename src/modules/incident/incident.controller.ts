@@ -112,6 +112,22 @@ export class IncidentController {
     }
   };
 
+  getAnalyticsSummary = async (
+    req: Request<unknown, unknown, unknown, IncidentStatusCountsQueryDto>,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      const result = await this.service.getAnalyticsSummary(req.query, req.user);
+      res.json({
+        success: true,
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
   getFeedbackDataset = async (
     req: Request<unknown, unknown, unknown, FeedbackDatasetQueryDto>,
     res: Response,
