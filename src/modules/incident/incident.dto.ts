@@ -133,6 +133,7 @@ export interface UpdateIncidentDto {
 
 export interface IncidentUserContext {
   id?: string;
+  email?: string;
   role?: string;
   siteId?: string;
   siteIds?: string[];
@@ -182,8 +183,15 @@ export interface BatchReviewResultDto {
   updatedIds: string[];
 }
 
+export type ResolutionAction =
+  | "WARNING_ISSUED"
+  | "EQUIPMENT_PROVIDED"
+  | "SITE_SUSPENSION"
+  | "FALSE_POSITIVE";
+
 export interface ResolveIncidentDto {
   resolutionNote: string;
+  resolutionAction?: ResolutionAction;
 }
 
 export interface CloseIncidentDto {
@@ -226,6 +234,7 @@ export interface SharedResolutionEvidenceDto {
 export interface BatchResolveIncidentsDto {
   ids: string[];
   resolutionNote: string;
+  resolutionAction?: ResolutionAction;
   sharedEvidence?: SharedResolutionEvidenceDto;
 }
 

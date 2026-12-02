@@ -416,12 +416,20 @@ export const reviewIncidentSchema = z
     },
   );
 
+export const resolutionActionSchema = z.enum([
+  "WARNING_ISSUED",
+  "EQUIPMENT_PROVIDED",
+  "SITE_SUSPENSION",
+  "FALSE_POSITIVE",
+]);
+
 export const resolveIncidentSchema = z.object({
   resolutionNote: z
     .string({ required_error: "Ghi chú giải quyết vi phạm là bắt buộc" })
     .trim()
     .min(3, "Ghi chú giải quyết phải có ít nhất 3 ký tự")
     .max(2000, "Ghi chú giải quyết tối đa 2000 ký tự"),
+  resolutionAction: resolutionActionSchema.optional(),
 });
 
 export const closeIncidentSchema = z.object({
@@ -486,6 +494,7 @@ export const batchResolveIncidentsSchema = z.object({
     .trim()
     .min(3, "Ghi chú giải quyết phải có ít nhất 3 ký tự")
     .max(2000, "Ghi chú giải quyết tối đa 2000 ký tự"),
+  resolutionAction: resolutionActionSchema.optional(),
   sharedEvidence: sharedResolutionEvidenceSchema.optional(),
 });
 

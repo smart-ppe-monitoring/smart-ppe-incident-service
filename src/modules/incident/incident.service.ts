@@ -738,6 +738,9 @@ export class IncidentService {
       changedBy: actorId,
       reason: dto.resolutionNote,
       resolvedAt: new Date(),
+      resolvedByName: userContext?.email || "Safety Officer",
+      resolvedByRole: userRole || userContext?.role || "SAFETY_OFFICER",
+      resolutionAction: dto.resolutionAction || "WARNING_ISSUED",
     });
   }
 
@@ -952,6 +955,9 @@ export class IncidentService {
       incidentIds: uniqueIds,
       changedBy: actorId,
       resolutionNote: dto.resolutionNote,
+      resolutionAction: dto.resolutionAction || "WARNING_ISSUED",
+      resolvedByName: userContext?.email || "Safety Officer",
+      resolvedByRole: effectiveRole || "SAFETY_OFFICER",
       siteFilter,
       requiredActiveAssigneeId,
       sharedEvidence: dto.sharedEvidence,

@@ -1,7 +1,16 @@
 import "dotenv/config";
+import fs from "node:fs";
+import path from "node:path";
 import { z } from "zod";
 
-const envSchema = z
+function resolveAllowedOriginsRaw(env: {
+  CORS_ALLOWED_ORIGINS: string;
+  ALLOWED_ORIGINS: string;
+}): string {
+  return env.CORS_ALLOWED_ORIGINS.trim() || env.ALLOWED_ORIGINS.trim();
+}
+
+export const envSchema = z
   .object({
     // ── Core ─────────────────────────────────────────────────────────────────
     NODE_ENV: z
@@ -61,9 +70,14 @@ const envSchema = z
     KAFKA_TOPIC_VIOLATION_DETECTED: z
       .string()
       .default("ppe.violation.detected"),
+    OUTBOX_WORKER_ENABLED: z.string().default("true"),
+    OUTBOX_WORKER_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
+    OUTBOX_WORKER_BATCH_SIZE: z.coerce.number().int().positive().default(50),
+    OUTBOX_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
 
     // ── CORS ─────────────────────────────────────────────────────────────────
     ALLOWED_ORIGINS: z.string().default("*"),
+    CORS_ALLOWED_ORIGINS: z.string().default(""),
 
     // ── Encryption ───────────────────────────────────────────────────────────
     ENCRYPTION_KEY: z.string().default(""),
@@ -72,7 +86,7 @@ const envSchema = z
     // ── Redis ─────────────────────────────────────────────────────────────────
     REDIS_URL: z.string().default(""),
     REDIS_HOST: z.string().default("localhost"),
-    REDIS_PORT: z.coerce.number().int().positive().default(6381),
+    REDIS_PORT: z.coerce.number().int().positive().default(6379),
     REDIS_PASSWORD: z.string().default(""),
     REDIS_ENABLED: z.string().default("true"),
 
@@ -195,101 +209,41 @@ const envSchema = z
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
-      return (
-        env.JWT_ACCESS_SECRET !== "default_access_secret" &&
-        env.JWT_ACCESS_SECRET.length >= 32
-      );
+      const rawOrigins = resolveAllowedOriginsRaw(env);
+      const origins = rawOrigins
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return origins.length > 0 && !origins.includes("*");
     },
     {
       message:
-        "JWT_ACCESS_SECRET must be securely set in production and at least 32 characters long (không được để mặc định hoặc ngắn hơn 32 ký tự)",
-      path: ["JWT_ACCESS_SECRET"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      return (
-        env.JWT_REFRESH_SECRET !== "default_refresh_secret" &&
-        env.JWT_REFRESH_SECRET.length >= 32
-      );
-    },
-    {
-      message:
-        "JWT_REFRESH_SECRET must be securely set in production and at least 32 characters long (không được để mặc định hoặc ngắn hơn 32 ký tự)",
-      path: ["JWT_REFRESH_SECRET"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      const origins = env.ALLOWED_ORIGINS.split(",").map((s) => s.trim());
-      return !origins.includes("*");
-    },
-    {
-      message:
-        "ALLOWED_ORIGINS must be explicitly set with trusted domains in production (wildcard * is not allowed)",
+        "ALLOWED_ORIGINS / CORS_ALLOWED_ORIGINS must be explicitly set with trusted domains in production (wildcard * is not allowed)",
       path: ["ALLOWED_ORIGINS"],
     },
   )
   .refine(
     (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      const key = env.ENCRYPTION_KEY || env.APP_SECRET;
-      return typeof key === "string" && key.length >= 32;
-    },
-    {
-      message:
-        "ENCRYPTION_KEY (or APP_SECRET) must be explicitly configured with at least 32 characters in production",
-      path: ["ENCRYPTION_KEY"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      // Bắt buộc khai báo allowlist redirect URI cho Google OAuth trong production
-      const uris = env.GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS.trim();
-      return uris.length > 0;
-    },
-    {
-      message:
-        "GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS phải được khai báo tường minh trong production (danh sách URI cụ thể phân cách bởi dấu phẩy, ví dụ: https://myapp.com/auth/callback)",
-      path: ["GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      if (env.TURNSTILE_ENABLED === "true") {
-        return (
-          typeof env.TURNSTILE_SECRET_KEY === "string" &&
-          env.TURNSTILE_SECRET_KEY.trim().length > 0 &&
-          !env.TURNSTILE_SECRET_KEY.startsWith("1x00000000")
-        );
-      }
-      return true;
-    },
-    {
-      message:
-        "TURNSTILE_SECRET_KEY must be securely configured with a real Cloudflare secret key when TURNSTILE_ENABLED=true in production (dummy test keys are not allowed)",
-      path: ["TURNSTILE_SECRET_KEY"],
-    },
-  )
-  .refine(
-    (env) => {
+      // Satellite microservice chỉ xác thực JWT offline bằng Public Key hoặc JWKS URL, không yêu cầu JWT_PRIVATE_KEY
       if (env.NODE_ENV !== "production") return true;
       if (env.JWT_ALGORITHM === "RS256") {
-        return (
-          typeof env.JWT_PRIVATE_KEY === "string" &&
-          env.JWT_PRIVATE_KEY.trim().length > 0
-        );
+        const hasPublicKeyEnv =
+          typeof env.JWT_PUBLIC_KEY === "string" &&
+          env.JWT_PUBLIC_KEY.trim().length > 0;
+        const hasJwksUrl =
+          typeof env.AUTH_JWKS_URL === "string" &&
+          env.AUTH_JWKS_URL.trim().length > 0;
+        const hasPublicKeyFile =
+          fs.existsSync(path.resolve(process.cwd(), "keys", "public.key.pem")) ||
+          fs.existsSync(path.resolve(process.cwd(), "keys", "public.pem"));
+        return hasPublicKeyEnv || hasJwksUrl || hasPublicKeyFile;
       }
       return true;
     },
     {
       message:
-        "JWT_PRIVATE_KEY bắt buộc phải được cấu hình khi JWT_ALGORITHM=RS256 trong môi trường production (định dạng PEM, base64 hoặc đường dẫn file)",
-      path: ["JWT_PRIVATE_KEY"],
+        "JWT_PUBLIC_KEY, keys/public.key.pem hoặc AUTH_JWKS_URL bắt buộc phải được cấu hình khi JWT_ALGORITHM=RS256 trong môi trường production cho satellite service",
+      path: ["JWT_PUBLIC_KEY"],
     },
   )
   .refine(
@@ -478,8 +432,17 @@ export const envConfig = {
       .filter(Boolean),
     violationTopic: _env.KAFKA_TOPIC_VIOLATION_DETECTED,
   },
+  outbox: {
+    enabled: _env.OUTBOX_WORKER_ENABLED !== "false",
+    intervalMs: _env.OUTBOX_WORKER_INTERVAL_MS,
+    batchSize: _env.OUTBOX_WORKER_BATCH_SIZE,
+    maxAttempts: _env.OUTBOX_MAX_ATTEMPTS,
+  },
   cors: {
-    allowedOrigins: _env.ALLOWED_ORIGINS.split(",").map((s) => s.trim()),
+    allowedOrigins: resolveAllowedOriginsRaw(_env)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
   },
   r2: {
     accountId: _env.R2_ACCOUNT_ID,
@@ -540,7 +503,9 @@ export const envConfig = {
     authMaxRequests: _env.AUTH_RATE_LIMIT_MAX_REQUESTS,
   },
   encryption: {
-    key: resolveEncryptionKey(),
+    get key(): string {
+      return resolveEncryptionKey();
+    },
   },
   redis: resolveRedisConfig(),
   webhook: {

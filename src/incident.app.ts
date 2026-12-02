@@ -13,6 +13,7 @@ import {
 } from "./modules/incident/incident.route";
 import { aiVisionRouter } from "./modules/integration/ai-vision.route";
 import { defaultAiVisionConsumer } from "./modules/integration/ai-vision.consumer";
+import { defaultIncidentOutboxWorker } from "./modules/incident/outbox.worker";
 import { rateLimitMiddleware } from "./middlewares/rate-limit.middleware";
 import {
   requestIdMiddleware,
@@ -159,10 +160,11 @@ incidentApp.use(
 );
 
 incidentApp.locals.aiVisionConsumer = defaultAiVisionConsumer;
+incidentApp.locals.incidentOutboxWorker = defaultIncidentOutboxWorker;
 
 // 5. Error & 404 Handlers
 incidentApp.use(notFoundMiddleware);
 incidentApp.use(errorMiddleware);
 
-export { defaultAiVisionConsumer };
+export { defaultAiVisionConsumer, defaultIncidentOutboxWorker };
 export default incidentApp;

@@ -8,7 +8,10 @@ try {
   // Graceful fallback if not supported in runtime
 }
 
-import incidentApp, { defaultAiVisionConsumer } from "./incident.app";
+import incidentApp, {
+  defaultAiVisionConsumer,
+  defaultIncidentOutboxWorker,
+} from "./incident.app";
 import { envConfig } from "./config/env.config";
 import { incidentPrisma } from "./database/incident.client";
 
@@ -30,6 +33,7 @@ export const server = incidentApp.listen(PORT, () => {
     `[Incident Service] ✅ Listening for incidents, evidences and lifecycle transitions on port ${PORT}`,
   );
   void defaultAiVisionConsumer.start();
+  void defaultIncidentOutboxWorker.start();
 });
 
 let isShuttingDown = false;
@@ -68,8 +72,9 @@ export async function handleIncidentShutdown(signal: string): Promise<void> {
       });
     });
 
-    // 3. Stop Kafka consumer & disconnect database client
+    // 3. Stop Kafka consumer, OutboxWorker & disconnect database client
     await defaultAiVisionConsumer.stop().catch(() => {});
+    await defaultIncidentOutboxWorker.stop().catch(() => {});
     await incidentPrisma.$disconnect().catch((err: unknown) => {
       console.warn(
         "[Incident Service] Error disconnecting incidentPrisma:",

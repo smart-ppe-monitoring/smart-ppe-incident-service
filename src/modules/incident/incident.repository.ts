@@ -1149,6 +1149,9 @@ export class IncidentRepository {
     changedBy: string;
     reason?: string | null;
     resolvedAt?: Date | null;
+    resolvedByName?: string;
+    resolvedByRole?: string;
+    resolutionAction?: string;
   }) {
     return this.db.$transaction(
       async (tx: any) => {
@@ -1179,23 +1182,49 @@ export class IncidentRepository {
         if (typeof tx.outboxEvent?.create === "function") {
           const eventType =
             params.newStatus === INCIDENT_STATUS.RESOLVED
-              ? "ppe.incident.resolved"
-              : "ppe.incident.status_changed";
+              ? INCIDENT_OUTBOX_EVENT.RESOLVED
+              : INCIDENT_OUTBOX_EVENT.STATUS_CHANGED;
+          const resolvedAtIso = (params.resolvedAt || new Date()).toISOString();
+          const payload =
+            eventType === INCIDENT_OUTBOX_EVENT.RESOLVED
+              ? {
+                  incidentId: params.incidentId,
+                  violationId: incident.violationId ?? params.incidentId,
+                  siteId: incident.siteId,
+                  oldStatus: params.oldStatus,
+                  newStatus: params.newStatus,
+                  changedBy: validActorId,
+                  resolvedBy: {
+                    userId: validActorId,
+                    fullName: params.resolvedByName || "Safety Officer",
+                    role: params.resolvedByRole || "SAFETY_OFFICER",
+                  },
+                  resolutionAction: params.resolutionAction || "WARNING_ISSUED",
+                  ...(params.reason
+                    ? { notes: params.reason.slice(0, 1000) }
+                    : {}),
+                  reason: params.reason || null,
+                  resolvedAt: resolvedAtIso,
+                  timestamp: new Date().toISOString(),
+                }
+              : {
+                  incidentId: params.incidentId,
+                  siteId: incident.siteId,
+                  oldStatus: params.oldStatus,
+                  newStatus: params.newStatus,
+                  changedBy: validActorId,
+                  reason: params.reason || null,
+                  resolvedAt: params.resolvedAt
+                    ? params.resolvedAt.toISOString()
+                    : null,
+                  timestamp: new Date().toISOString(),
+                };
 
           await tx.outboxEvent.create({
             data: {
               eventType,
               aggregateId: params.incidentId,
-              payload: {
-                incidentId: params.incidentId,
-                siteId: incident.siteId,
-                oldStatus: params.oldStatus,
-                newStatus: params.newStatus,
-                changedBy: validActorId,
-                reason: params.reason || null,
-                resolvedAt: params.resolvedAt ? params.resolvedAt.toISOString() : null,
-                timestamp: new Date().toISOString(),
-              },
+              payload,
               status: "PENDING",
             },
           });
@@ -1516,6 +1545,9 @@ export class IncidentRepository {
     incidentIds: string[];
     changedBy: string;
     resolutionNote: string;
+    resolutionAction?: string;
+    resolvedByName?: string;
+    resolvedByRole?: string;
     siteFilter?: string[];
     requiredActiveAssigneeId?: string;
     sharedEvidence?: SharedResolutionEvidenceDto;
@@ -1545,7 +1577,13 @@ export class IncidentRepository {
 
         const confirmedIncidents = await tx.incident.findMany({
           where,
-          select: { id: true, siteId: true, cameraId: true, status: true },
+          select: {
+            id: true,
+            siteId: true,
+            cameraId: true,
+            violationId: true,
+            status: true,
+          },
         });
 
         if (confirmedIncidents.length === 0) {
@@ -1638,10 +1676,18 @@ export class IncidentRepository {
             aggregateId: inc.id,
             payload: {
               incidentId: inc.id,
+              violationId: inc.violationId ?? inc.id,
               siteId: inc.siteId,
               oldStatus: inc.status,
               newStatus: INCIDENT_STATUS.RESOLVED,
               changedBy: validActorId,
+              resolvedBy: {
+                userId: validActorId,
+                fullName: params.resolvedByName || "Safety Officer",
+                role: params.resolvedByRole || "SAFETY_OFFICER",
+              },
+              resolutionAction: params.resolutionAction || "WARNING_ISSUED",
+              notes: params.resolutionNote.slice(0, 1000),
               reason: params.resolutionNote,
               resolvedAt: now.toISOString(),
               ...(params.sharedEvidence

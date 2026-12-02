@@ -11,6 +11,12 @@ export const KAFKA_TOPICS = {
   // Topic cốt lõi: AI Camera Engine bắn sự kiện vi phạm PPE
   PPE_VIOLATION_DETECTED: "ppe.violation.detected",
 
+  // Sự kiện vòng đời sự cố (Transactional Outbox -> Kafka)
+  PPE_INCIDENT_CREATED: "ppe.incident.created",
+  PPE_INCIDENT_ASSIGNED: "ppe.incident.assigned",
+  PPE_INCIDENT_STATUS_CHANGED: "ppe.incident.status_changed",
+  PPE_INCIDENT_COMMENTED: "ppe.incident.commented",
+
   // Sự kiện xử lý và đóng sự cố vi phạm
   PPE_INCIDENT_RESOLVED: "ppe.incident.resolved",
 
@@ -37,6 +43,7 @@ export const PPE_VIOLATION_TYPES = {
   NO_GOGGLES: "NO_GOGGLES",
   NO_HARNESS: "NO_HARNESS",
   UNAUTHORIZED_ZONE: "UNAUTHORIZED_ZONE",
+  RESTRICTED_AREA: "RESTRICTED_AREA",
 } as const;
 
 export type PPEViolationType =
