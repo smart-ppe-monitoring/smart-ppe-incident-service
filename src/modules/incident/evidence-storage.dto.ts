@@ -1,4 +1,5 @@
 import {
+  EVIDENCE_TYPE,
   EvidenceType,
   EvidenceAccessAction,
 } from "../../common/constants/incident.constant";
@@ -24,7 +25,9 @@ export interface EvidenceUploadUrlResponseDto {
 export interface DirectUploadEvidenceDto {
   incidentId: string;
   cameraId: string;
-  evidenceType: EvidenceType;
+  evidenceType:
+    | typeof EVIDENCE_TYPE.SNAPSHOT
+    | typeof EVIDENCE_TYPE.REFERENCE_SNAPSHOT;
   capturedAt?: string | Date;
   aiDetections?: Record<string, unknown> | null;
 }

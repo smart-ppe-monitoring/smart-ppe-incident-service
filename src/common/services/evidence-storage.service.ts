@@ -5,6 +5,7 @@ import {
   S3Client,
   PutObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   DeleteObjectCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -30,6 +31,14 @@ export interface VerifyChecksumResult {
   isValid: boolean;
   actualChecksum: string;
   expectedChecksum: string;
+}
+
+export interface HeadEvidenceObjectResult {
+  exists: boolean;
+  contentLength: number;
+  contentType?: string;
+  sha256Checksum?: string;
+  etag?: string;
 }
 
 export interface EvidenceStorageServiceOptions {
@@ -223,6 +232,49 @@ export class EvidenceStorageService {
       fileSize: buffer.length,
       checksum,
     };
+  }
+
+  /**
+   * Kiểm tra sự tồn tại và metadata của tệp trên Object Storage (MinIO/S3) qua HeadObject
+   */
+  async headObject(storageKey: string): Promise<HeadEvidenceObjectResult> {
+    try {
+      const command = new HeadObjectCommand({
+        Bucket: this.bucketName,
+        Key: storageKey,
+      });
+      const response = await this.client.send(command);
+      return {
+        exists: true,
+        contentLength:
+          typeof response.ContentLength === "number" &&
+          Number.isFinite(response.ContentLength)
+            ? response.ContentLength
+            : 0,
+        contentType: response.ContentType,
+        sha256Checksum:
+          response.Metadata?.["sha256-checksum"] ||
+          response.ChecksumSHA256 ||
+          undefined,
+        etag: response.ETag,
+      };
+    } catch (error: any) {
+      if (
+        error?.name === "NotFound" ||
+        error?.name === "NoSuchKey" ||
+        error?.$metadata?.httpStatusCode === 404
+      ) {
+        return {
+          exists: false,
+          contentLength: 0,
+        };
+      }
+      throw new AppError(
+        `Không thể kiểm tra trạng thái tệp bằng chứng trên Object Storage: ${error?.message || "Unknown error"}`,
+        502,
+        ERROR_CODE.INTERNAL_SERVER_ERROR,
+      );
+    }
   }
 
   /**

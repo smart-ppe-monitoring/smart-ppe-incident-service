@@ -1663,25 +1663,128 @@ export class IncidentRepository {
     }
   }
 
-  async updateIncident(id: string, data: UpdateIncidentDto) {
-    const updated = await this.db.incident.update({
-      where: { id },
-      data: {
-        violationType: data.violationType,
-        severity: data.severity,
-        description: data.description !== undefined ? data.description : undefined,
-      },
-      include: {
-        evidences: {
-          include: { metadata: true },
-        },
-        statusHistory: {
-          orderBy: { changedAt: "desc" },
-        },
-      },
-    });
+  async updateIncident(
+    id: string,
+    data: UpdateIncidentDto,
+    auditContext?: {
+      actorId?: string;
+      siteId?: string;
+      currentStatus?: string;
+      previousValues?: {
+        violationType?: string;
+        severity?: string;
+        description?: string | null;
+      };
+    },
+  ) {
+    const prev = auditContext?.previousValues;
+    const changedFields: string[] = [];
+    const details: string[] = [];
 
-    return serializeIncident(updated);
+    if (
+      data.violationType !== undefined &&
+      (!prev || data.violationType !== prev.violationType)
+    ) {
+      changedFields.push("violationType");
+      details.push(
+        prev?.violationType
+          ? `loại vi phạm (${prev.violationType} -> ${data.violationType})`
+          : `loại vi phạm (${data.violationType})`,
+      );
+    }
+    if (
+      data.severity !== undefined &&
+      (!prev || data.severity !== prev.severity)
+    ) {
+      changedFields.push("severity");
+      details.push(
+        prev?.severity
+          ? `mức độ (${prev.severity} -> ${data.severity})`
+          : `mức độ (${data.severity})`,
+      );
+    }
+    if (
+      data.description !== undefined &&
+      (!prev || data.description !== prev.description)
+    ) {
+      changedFields.push("description");
+      details.push("mô tả");
+    }
+
+    const persistUpdate = async (tx: any) => {
+      const updated = await tx.incident.update({
+        where: { id },
+        data: {
+          violationType: data.violationType,
+          severity: data.severity,
+          description: data.description !== undefined ? data.description : undefined,
+        },
+        include: {
+          evidences: {
+            include: { metadata: true },
+          },
+          statusHistory: {
+            orderBy: { changedAt: "desc" },
+          },
+        },
+      });
+
+      if (changedFields.length > 0) {
+        const validActorId = normalizeActorUuid(auditContext?.actorId, true);
+        const statusForAudit =
+          auditContext?.currentStatus ||
+          updated?.status ||
+          INCIDENT_STATUS.PENDING_REVIEW;
+        const reason = `Cập nhật thông tin sự cố: ${details.join("; ")}`;
+
+        if (typeof tx.incidentStatusHistory?.create === "function") {
+          const historyEntry = await tx.incidentStatusHistory.create({
+            data: {
+              incidentId: id,
+              oldStatus: statusForAudit,
+              newStatus: statusForAudit,
+              changedBy: validActorId,
+              reason,
+            },
+          });
+          if (historyEntry && Array.isArray(updated?.statusHistory)) {
+            updated.statusHistory = [historyEntry, ...updated.statusHistory];
+          }
+        }
+
+        if (typeof tx.outboxEvent?.create === "function") {
+          await tx.outboxEvent.create({
+            data: {
+              eventType: INCIDENT_OUTBOX_EVENT.STATUS_CHANGED,
+              aggregateId: id,
+              payload: {
+                incidentId: id,
+                siteId: auditContext?.siteId ?? updated?.siteId ?? null,
+                oldStatus: statusForAudit,
+                newStatus: statusForAudit,
+                action: "INCIDENT_METADATA_UPDATED",
+                changedBy: validActorId,
+                changedFields,
+                reason,
+                timestamp: new Date().toISOString(),
+              },
+              status: "PENDING",
+            },
+          });
+        }
+      }
+
+      return serializeIncident(updated);
+    };
+
+    if (typeof (this.db as any).$transaction === "function") {
+      return (this.db as any).$transaction(
+        async (tx: any) => persistUpdate(tx),
+        DEFAULT_INCIDENT_TRANSACTION_OPTIONS,
+      );
+    }
+
+    return persistUpdate(this.db);
   }
 
   async transitionStatus(params: {
@@ -2189,17 +2292,27 @@ export class IncidentRepository {
 
         if (params.sharedEvidence?.storageKey) {
           const keyParts = params.sharedEvidence.storageKey.split("/");
-          if (keyParts.length >= 3 && isUuid(keyParts[1])) {
-            const mismatchedSite = confirmedIncidents.some(
-              (inc: any) => inc.siteId && keyParts[1] !== inc.siteId,
+          if (
+            !params.sharedEvidence.storageKey.startsWith("evidences/") ||
+            keyParts.length < 3 ||
+            !isUuid(keyParts[1]) ||
+            !keyParts[2]
+          ) {
+            throw new AppError(
+              "storageKey của bằng chứng dùng chung không hợp lệ (bắt buộc theo cấu trúc 'evidences/<siteId>/...')",
+              400,
+              ERROR_CODE.VALIDATION_ERROR,
             );
-            if (mismatchedSite) {
-              throw new AppError(
-                "storageKey của bằng chứng dùng chung không thuộc phạm vi công trường của các sự cố được chọn",
-                400,
-                ERROR_CODE.VALIDATION_ERROR,
-              );
-            }
+          }
+          const mismatchedSite = confirmedIncidents.some(
+            (inc: any) => !inc.siteId || keyParts[1] !== inc.siteId,
+          );
+          if (mismatchedSite) {
+            throw new AppError(
+              "storageKey của bằng chứng dùng chung không thuộc phạm vi công trường của các sự cố được chọn",
+              400,
+              ERROR_CODE.VALIDATION_ERROR,
+            );
           }
         }
 
@@ -2939,8 +3052,49 @@ export class IncidentRepository {
         evidenceId: data.evidenceId,
         userId: data.userId,
         action: data.action,
+        ...(data.incidentId !== undefined ? { incidentId: data.incidentId } : {}),
+        ...(data.siteId !== undefined ? { siteId: data.siteId } : {}),
+        ...(data.fileName !== undefined ? { fileName: data.fileName } : {}),
+        ...(data.storageKey !== undefined ? { storageKey: data.storageKey } : {}),
       },
     });
+  }
+
+  async findEvidenceAccessLogSiteContext(evidenceId: string): Promise<{
+    siteId: string | null;
+    incidentId: string | null;
+  } | null> {
+    if (typeof this.db.evidenceAccessLog?.findFirst !== "function") {
+      return null;
+    }
+
+    const latest = await this.db.evidenceAccessLog.findFirst({
+      where: { evidenceId },
+      orderBy: { accessedAt: "desc" },
+      select: { siteId: true, incidentId: true },
+    });
+
+    if (!latest) {
+      return null;
+    }
+
+    let resolvedSiteId = latest.siteId ?? null;
+    if (
+      !resolvedSiteId &&
+      latest.incidentId &&
+      typeof this.db.incident?.findUnique === "function"
+    ) {
+      const incident = await this.db.incident.findUnique({
+        where: { id: latest.incidentId },
+        select: { siteId: true },
+      });
+      resolvedSiteId = incident?.siteId ?? null;
+    }
+
+    return {
+      siteId: resolvedSiteId,
+      incidentId: latest.incidentId ?? null,
+    };
   }
 
   async findEvidenceAccessLogs(

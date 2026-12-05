@@ -82,6 +82,10 @@ export interface CreateEvidenceAccessLogDto {
   evidenceId: string;
   userId: string;
   action: EvidenceAccessAction;
+  incidentId?: string | null;
+  siteId?: string | null;
+  fileName?: string | null;
+  storageKey?: string | null;
 }
 
 export interface EvidenceAccessLogsQueryDto {
@@ -93,6 +97,10 @@ export interface EvidenceAccessLogsQueryDto {
 export interface EvidenceAccessLogItemDto {
   id: string;
   evidenceId: string;
+  incidentId?: string | null;
+  siteId?: string | null;
+  fileName?: string | null;
+  storageKey?: string | null;
   userId: string;
   userName?: string;
   userRole?: string;

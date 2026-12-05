@@ -1041,7 +1041,15 @@ describe("Task BE-06: PPE Incident Management Service Suite", () => {
           })),
         } as any;
 
-        const service = new IncidentService(mockRepo);
+        const mockStorage = {
+          headObject: mock.fn(async () => ({
+            exists: true,
+            contentLength: 2048,
+            contentType: "image/jpeg",
+          })),
+        } as any;
+
+        const service = new IncidentService(mockRepo, mockStorage);
         const result = await service.addEvidence(incidentId, {
           cameraId,
           evidenceType: EVIDENCE_TYPE.SNAPSHOT,
@@ -1053,6 +1061,8 @@ describe("Task BE-06: PPE Incident Management Service Suite", () => {
 
         assert.strictEqual(result.id, "ev-created-1");
         assert.strictEqual(result.storageKey, validKey);
+        assert.strictEqual(result.fileSize, 2048);
+        assert.strictEqual(mockStorage.headObject.mock.callCount(), 1);
         assert.strictEqual(mockRepo.createEvidence.mock.callCount(), 1);
       });
 

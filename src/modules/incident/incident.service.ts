@@ -63,12 +63,15 @@ import {
 } from "./evidence-storage.dto";
 import {
   INCIDENT_STATUS,
+  ASSIGNMENT_STATUS,
   EVIDENCE_ACCESS_ACTION,
   EvidenceAccessAction,
   EVIDENCE_TYPE,
 } from "../../common/constants/incident.constant";
+import { SUPPORTED_IMAGE_MIME_TYPES } from "../../common/constants/media.constant";
 import { ROLES } from "../../common/constants/role.constant";
 import { isUuid } from "../../common/helpers/uuid.helper";
+import { ALLOWED_EVIDENCE_MIME_TYPES } from "./evidence-storage.validation";
 
 export class IncidentService {
   private readonly repository: IncidentRepository;
@@ -86,6 +89,15 @@ export class IncidentService {
     this.storage = storage || evidenceStorageService;
     this.notification = notification || notificationService;
     this.identityDirectory = identityDirectory || identityUserDirectory;
+  }
+
+  private buildEvidenceAccessSnapshot(evidence: any) {
+    return {
+      incidentId: evidence?.incidentId ?? evidence?.incident?.id ?? null,
+      siteId: evidence?.incident?.siteId ?? null,
+      fileName: evidence?.fileName ?? null,
+      storageKey: evidence?.storageKey ?? null,
+    };
   }
 
   private assertStorageKeySiteScope(
@@ -633,7 +645,65 @@ export class IncidentService {
       );
     }
 
-    return this.repository.updateIncident(id, data);
+    const isPostResolution =
+      incident.status === INCIDENT_STATUS.RESOLVED ||
+      incident.status === INCIDENT_STATUS.DISMISSED;
+
+    if (isPostResolution) {
+      const violationTypeChanged =
+        data.violationType !== undefined &&
+        data.violationType !== incident.violationType;
+      const severityChanged =
+        data.severity !== undefined && data.severity !== incident.severity;
+      if (violationTypeChanged || severityChanged) {
+        throw new AppError(
+          "Không thể thay đổi loại vi phạm hoặc mức độ nghiêm trọng của sự cố đã xử lý (RESOLVED) hoặc đã bác bỏ (DISMISSED)",
+          400,
+          ERROR_CODE.BAD_REQUEST,
+        );
+      }
+    }
+
+    if (userContext?.role && !this.isManagerOrAdminRole(userContext.role)) {
+      if (isPostResolution) {
+        throw new AppError(
+          "Chỉ quản lý an toàn hoặc quản trị viên mới có quyền cập nhật sự cố đã xử lý hoặc đã bác bỏ",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+
+      const actorId = userContext.id || "";
+      const isAssigned =
+        Boolean(actorId) &&
+        (typeof this.repository.isUserAssignedToIncident === "function"
+          ? await this.repository.isUserAssignedToIncident(id, actorId)
+          : Array.isArray(incident.assignments) &&
+            incident.assignments.some(
+              (a: any) =>
+                a.assignedTo === actorId &&
+                (!a.status || a.status === ASSIGNMENT_STATUS.ACTIVE),
+            ));
+
+      if (!isAssigned) {
+        throw new AppError(
+          "Bạn không có quyền cập nhật sự cố này (chỉ người được phân công hoặc quản lý mới có quyền)",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+    }
+
+    return this.repository.updateIncident(id, data, {
+      actorId: userContext?.id,
+      siteId: incident.siteId,
+      currentStatus: incident.status,
+      previousValues: {
+        violationType: incident.violationType,
+        severity: incident.severity,
+        description: incident.description ?? null,
+      },
+    });
   }
 
   async deleteIncident(id: string, userContext?: IncidentUserContext) {
@@ -980,7 +1050,14 @@ export class IncidentService {
         );
       }
       const parts = dto.sharedEvidence.storageKey.split("/");
-      if (parts.length >= 3 && isUuid(parts[1]) && siteFilter && !siteFilter.includes(parts[1])) {
+      if (parts.length < 3 || !isUuid(parts[1]) || !parts[2]) {
+        throw new AppError(
+          "storageKey của bằng chứng dùng chung không hợp lệ (bắt buộc theo cấu trúc 'evidences/<siteId>/...')",
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        );
+      }
+      if (siteFilter && !siteFilter.includes(parts[1])) {
         throw new AppError(
           "storageKey của bằng chứng dùng chung không thuộc phạm vi công trường được phép",
           403,
@@ -1273,8 +1350,79 @@ export class IncidentService {
       }
     }
 
+    const headInfo = await this.storage.headObject(dto.storageKey);
+    if (!headInfo.exists) {
+      throw new AppError(
+        "Tệp bằng chứng chưa được tải lên hệ thống lưu trữ MinIO/S3",
+        400,
+        ERROR_CODE.FILE_NOT_FOUND,
+      );
+    }
+
+    if (!Number.isFinite(headInfo.contentLength) || headInfo.contentLength <= 0) {
+      throw new AppError(
+        "Tệp bằng chứng trên hệ thống lưu trữ rỗng (0 byte)",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    const MAX_PRESIGNED_EVIDENCE_BYTES = 500 * 1024 * 1024;
+    if (headInfo.contentLength > MAX_PRESIGNED_EVIDENCE_BYTES) {
+      throw new AppError(
+        "Kích thước tệp bằng chứng trên lưu trữ vượt quá giới hạn 500MB",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    if (headInfo.contentType && headInfo.contentType.trim().length > 0) {
+      const rawHeadMime = headInfo.contentType.split(";")[0].trim().toLowerCase();
+      const normalizedHeadMime =
+        rawHeadMime === "image/jpg" ? "image/jpeg" : rawHeadMime;
+      const isGenericBinary =
+        normalizedHeadMime === "application/octet-stream" ||
+        normalizedHeadMime === "binary/octet-stream";
+      if (
+        !isGenericBinary &&
+        !(ALLOWED_EVIDENCE_MIME_TYPES as readonly string[]).includes(
+          normalizedHeadMime,
+        )
+      ) {
+        throw new AppError(
+          `Định dạng tệp lưu trữ '${headInfo.contentType}' không được hỗ trợ cho bằng chứng số`,
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        );
+      }
+    }
+
+    if (
+      headInfo.sha256Checksum &&
+      dto.metadata?.checksum &&
+      headInfo.sha256Checksum.toLowerCase() !==
+        dto.metadata.checksum.trim().toLowerCase()
+    ) {
+      throw new AppError(
+        "Checksum bằng chứng không khớp với dữ liệu trên Object Storage",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    const resolvedChecksum = dto.metadata?.checksum ?? headInfo.sha256Checksum;
+    const mergedMetadata =
+      dto.metadata || resolvedChecksum
+        ? {
+            ...(dto.metadata || {}),
+            ...(resolvedChecksum !== undefined ? { checksum: resolvedChecksum } : {}),
+          }
+        : undefined;
+
     return this.repository.createEvidence({
       ...dto,
+      fileSize: headInfo.contentLength,
+      ...(mergedMetadata ? { metadata: mergedMetadata } : {}),
       incidentId,
     });
   }
@@ -1326,6 +1474,7 @@ export class IncidentService {
           evidenceId: id,
           userId: actorId,
           action: EVIDENCE_ACCESS_ACTION.VIEW,
+          ...this.buildEvidenceAccessSnapshot(evidence),
         })
         .catch((err) => {
           console.error("Không thể ghi log truy cập bằng chứng:", err);
@@ -1398,12 +1547,16 @@ export class IncidentService {
     }
 
     const actorId = userContext?.id;
+    const accessSnapshot = this.buildEvidenceAccessSnapshot(evidence);
+    const deleted = await this.repository.deleteEvidence(id);
+
     if (actorId && typeof this.repository.logEvidenceAccess === "function") {
       await this.repository
         .logEvidenceAccess({
           evidenceId: id,
           userId: actorId,
           action: EVIDENCE_ACCESS_ACTION.DELETE,
+          ...accessSnapshot,
         })
         .catch((err) => {
           console.warn(
@@ -1413,7 +1566,6 @@ export class IncidentService {
         });
     }
 
-    const deleted = await this.repository.deleteEvidence(id);
     if (evidence.storageKey) {
       const stillReferenced = await this.isStorageKeyReferencedElsewhere(
         evidence.storageKey,
@@ -1473,20 +1625,21 @@ export class IncidentService {
     const deletableIds = deletableEvidences.map((ev) => ev.id);
 
     if (deletableIds.length > 0) {
+      await this.repository.deleteEvidencesByIds(deletableIds);
+
       const actorId = userContext?.id;
       if (actorId && typeof this.repository.logEvidenceAccess === "function") {
         await Promise.allSettled(
-          deletableIds.map((evidenceId) =>
+          deletableEvidences.map((ev) =>
             this.repository.logEvidenceAccess({
-              evidenceId,
+              evidenceId: ev.id,
               userId: actorId,
               action: EVIDENCE_ACCESS_ACTION.DELETE,
+              ...this.buildEvidenceAccessSnapshot(ev),
             }),
           ),
         );
       }
-
-      await this.repository.deleteEvidencesByIds(deletableIds);
 
       const keysToCheck = Array.from(
         new Set(
@@ -1522,11 +1675,28 @@ export class IncidentService {
     query: EvidenceAccessLogsQueryDto = {},
     userContext?: IncidentUserContext,
   ): Promise<PaginatedResultDto<EvidenceAccessLogItemDto>> {
-    const evidence = await this.getEvidenceById(
-      evidenceId,
-      undefined,
-      userContext,
-    );
+    const evidence = await this.repository.findEvidenceById(evidenceId);
+    let resolvedSiteId: string | undefined;
+
+    if (evidence) {
+      this.assertEvidenceSiteAccess(evidence, userContext);
+      resolvedSiteId = evidence.incident?.siteId ?? undefined;
+    } else {
+      const logScope =
+        typeof this.repository.findEvidenceAccessLogSiteContext === "function"
+          ? await this.repository.findEvidenceAccessLogSiteContext(evidenceId)
+          : null;
+      if (!logScope) {
+        throw new AppError(
+          "Không tìm thấy bằng chứng vi phạm",
+          404,
+          ERROR_CODE.EVIDENCE_NOT_FOUND,
+        );
+      }
+      this.assertIncidentSiteAccess(logScope.siteId, userContext);
+      resolvedSiteId = logScope.siteId ?? undefined;
+    }
+
     const logsResult = await this.repository.findEvidenceAccessLogs(
       evidenceId,
       query,
@@ -1536,7 +1706,7 @@ export class IncidentService {
       return logsResult;
     }
 
-    const userMap = await this.fetchSiteUserMap(evidence.incident?.siteId);
+    const userMap = await this.fetchSiteUserMap(resolvedSiteId);
     if (userMap.size === 0) {
       return logsResult;
     }
@@ -1642,50 +1812,55 @@ export class IncidentService {
       );
     }
 
-    const normalizedMime = (file.mimetype || "").split(";")[0].trim().toLowerCase();
     if (
-      normalizedMime.includes("svg") ||
-      normalizedMime.endsWith("+xml") ||
-      (dto.evidenceType !== EVIDENCE_TYPE.VIDEO_CLIP &&
-        !normalizedMime.startsWith("image/"))
+      dto.evidenceType !== EVIDENCE_TYPE.SNAPSHOT &&
+      dto.evidenceType !== EVIDENCE_TYPE.REFERENCE_SNAPSHOT
     ) {
       throw new AppError(
-        "Định dạng tệp tải lên không được hỗ trợ hoặc không an toàn",
+        "Loại bằng chứng tải lên trực tiếp chỉ hỗ trợ ảnh (SNAPSHOT | REFERENCE_SNAPSHOT); video phải tải qua Presigned URL",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    const rawMime = (file.mimetype || "").split(";")[0].trim().toLowerCase();
+    const normalizedMime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+    if (
+      !(SUPPORTED_IMAGE_MIME_TYPES as readonly string[]).includes(normalizedMime)
+    ) {
+      throw new AppError(
+        "Định dạng tệp tải lên không được hỗ trợ hoặc không an toàn (chỉ chấp nhận JPEG, PNG, WebP, AVIF, GIF, TIFF)",
         400,
         ERROR_CODE.VALIDATION_ERROR,
       );
     }
 
     // 1. Xác thực và trích xuất metadata hình ảnh bằng Sharp TRƯỚC khi đẩy lên storage
-    let width: number | null = null;
-    let height: number | null = null;
-    if (normalizedMime.startsWith("image/")) {
-      const { metadata } = await imageProcessingService.validateImageBuffer(
-        file.buffer,
+    const { metadata } = await imageProcessingService.validateImageBuffer(
+      file.buffer,
+    );
+    const safeRasterFormats = new Set([
+      "jpeg",
+      "jpg",
+      "png",
+      "webp",
+      "avif",
+      "gif",
+      "tiff",
+      "tif",
+      "heif",
+      "heic",
+    ]);
+    const detectedFormat = (metadata.format || "").toLowerCase();
+    if (!safeRasterFormats.has(detectedFormat)) {
+      throw new AppError(
+        `Định dạng hình ảnh '${detectedFormat || "unknown"}' không được phép tải lên`,
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
       );
-      const safeRasterFormats = new Set([
-        "jpeg",
-        "jpg",
-        "png",
-        "webp",
-        "avif",
-        "gif",
-        "tiff",
-        "tif",
-        "heif",
-        "heic",
-      ]);
-      const detectedFormat = (metadata.format || "").toLowerCase();
-      if (!safeRasterFormats.has(detectedFormat)) {
-        throw new AppError(
-          `Định dạng hình ảnh '${detectedFormat || "unknown"}' không được phép tải lên`,
-          400,
-          ERROR_CODE.VALIDATION_ERROR,
-        );
-      }
-      width = metadata.width ?? null;
-      height = metadata.height ?? null;
     }
+    const width = metadata.width ?? null;
+    const height = metadata.height ?? null;
 
     const storageKey = this.storage.generateStorageKey({
       siteId: incident.siteId,
@@ -1750,6 +1925,7 @@ export class IncidentService {
           evidenceId,
           userId: actorId,
           action,
+          ...this.buildEvidenceAccessSnapshot(evidence),
         })
         .catch((err) => {
           console.warn(
@@ -1876,6 +2052,7 @@ export class IncidentService {
           evidenceId,
           userId: resolvedActorId,
           action: EVIDENCE_ACCESS_ACTION.VERIFY,
+          ...this.buildEvidenceAccessSnapshot(evidence),
         })
         .catch((err) => {
           console.warn(

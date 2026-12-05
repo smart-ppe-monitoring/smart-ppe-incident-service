@@ -45,9 +45,8 @@ model Evidence {
   capturedAt   DateTime @map("captured_at")
   createdAt    DateTime @default(now()) @map("created_at")
 
-  incident   Incident            @relation(fields: [incidentId], references: [id], onDelete: Cascade)
-  metadata   EvidenceMetadata?
-  accessLogs EvidenceAccessLog[]
+  incident Incident          @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  metadata EvidenceMetadata?
 
   @@index([incidentId])
   @@index([capturedAt])
@@ -75,13 +74,16 @@ model EvidenceMetadata {
 model EvidenceAccessLog {
   id         String   @id @default(dbgenerated("uuid_generate_v7()")) @db.Uuid
   evidenceId String   @map("evidence_id") @db.Uuid
+  incidentId String?  @map("incident_id") @db.Uuid
+  siteId     String?  @map("site_id") @db.Uuid
+  fileName   String?  @map("file_name") @db.VarChar(255)
+  storageKey String?  @map("storage_key") @db.Text
   userId     String   @map("user_id") @db.Uuid
   action     String   @db.VarChar(30)
   accessedAt DateTime @default(now()) @map("accessed_at")
 
-  evidence Evidence @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
-
   @@index([evidenceId])
+  @@index([incidentId])
   @@index([userId])
   @@map("evidence_access_logs")
 }

@@ -58,8 +58,13 @@ export const directUploadEvidenceSchema = z.object({
   incidentId: uuidSchema,
   cameraId: uuidSchema,
   evidenceType: z.enum(
-    [EVIDENCE_TYPE.SNAPSHOT, EVIDENCE_TYPE.REFERENCE_SNAPSHOT, EVIDENCE_TYPE.VIDEO_CLIP],
-    { errorMap: () => ({ message: "Loại bằng chứng không hợp lệ (SNAPSHOT | REFERENCE_SNAPSHOT | VIDEO_CLIP)" }) },
+    [EVIDENCE_TYPE.SNAPSHOT, EVIDENCE_TYPE.REFERENCE_SNAPSHOT],
+    {
+      errorMap: () => ({
+        message:
+          "Loại bằng chứng tải lên trực tiếp không hợp lệ (chỉ chấp nhận SNAPSHOT | REFERENCE_SNAPSHOT; VIDEO_CLIP phải tải qua Presigned URL)",
+      }),
+    },
   ),
   capturedAt: z.coerce.date().optional(),
   aiDetections: z
