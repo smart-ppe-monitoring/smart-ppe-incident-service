@@ -44,6 +44,35 @@ const incidentIdsListQuerySchema = makeUuidListQuerySchema(
   "Tối đa 100 ids trong một truy vấn",
 );
 
+const ISO_DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function isIsoDateOnly(val: string): boolean {
+  if (!ISO_DATE_ONLY_REGEX.test(val)) return false;
+  const parsed = new Date(`${val}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === val;
+}
+
+function makeDateBoundQuerySchema(bound: "start" | "end") {
+  const timeSuffix = bound === "start" ? "00:00:00.000+07:00" : "23:59:59.999+07:00";
+  return z.preprocess((val) => {
+    if (val === undefined || val === null || val === "") return undefined;
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (!trimmed) return undefined;
+      if (ISO_DATE_ONLY_REGEX.test(trimmed)) {
+        return isIsoDateOnly(trimmed)
+          ? new Date(`${trimmed}T${timeSuffix}`)
+          : new Date(Number.NaN);
+      }
+      return trimmed;
+    }
+    return val;
+  }, z.coerce.date().optional());
+}
+
+const startDateQuerySchema = makeDateBoundQuerySchema("start");
+const endDateQuerySchema = makeDateBoundQuerySchema("end");
+
 export const incidentIdParamSchema = z.object({
   id: uuidSchema,
 });
@@ -148,10 +177,10 @@ const evidenceFilterShape = {
     .optional(),
   hasChecksum: booleanQuerySchema,
   search: z.string().trim().max(200).optional(),
-  fromDate: z.coerce.date().optional(),
-  toDate: z.coerce.date().optional(),
-  startDate: z.coerce.date().optional(),
-  endDate: z.coerce.date().optional(),
+  fromDate: startDateQuerySchema,
+  toDate: endDateQuerySchema,
+  startDate: startDateQuerySchema,
+  endDate: endDateQuerySchema,
 };
 
 export const evidenceSummaryQuerySchema = z.object(evidenceFilterShape);
@@ -336,10 +365,10 @@ export const incidentQuerySchema = z.object({
       INCIDENT_STATUS.CLOSED,
     ])
     .optional(),
-  fromDate: z.coerce.date().optional(),
-  toDate: z.coerce.date().optional(),
-  startDate: z.coerce.date().optional(),
-  endDate: z.coerce.date().optional(),
+  fromDate: startDateQuerySchema,
+  toDate: endDateQuerySchema,
+  startDate: startDateQuerySchema,
+  endDate: endDateQuerySchema,
   sortBy: z.enum(["detectedAt", "createdAt", "severity", "status"]).optional(),
   sortOrder: z.enum(["asc", "desc"]).optional(),
 });
@@ -348,10 +377,10 @@ export const incidentStatusCountsQuerySchema = z.object({
   siteId: uuidSchema.optional(),
   cameraId: uuidSchema.optional(),
   cameraIds: uuidListQuerySchema,
-  fromDate: z.coerce.date().optional(),
-  toDate: z.coerce.date().optional(),
-  startDate: z.coerce.date().optional(),
-  endDate: z.coerce.date().optional(),
+  fromDate: startDateQuerySchema,
+  toDate: endDateQuerySchema,
+  startDate: startDateQuerySchema,
+  endDate: endDateQuerySchema,
 });
 
 export const feedbackDatasetQuerySchema = z.object({
@@ -369,10 +398,10 @@ export const feedbackDatasetQuerySchema = z.object({
     ])
     .optional(),
   label: z.enum(["TRUE_VIOLATION", "FALSE_ALARM"]).optional(),
-  fromDate: z.coerce.date().optional(),
-  toDate: z.coerce.date().optional(),
-  startDate: z.coerce.date().optional(),
-  endDate: z.coerce.date().optional(),
+  fromDate: startDateQuerySchema,
+  toDate: endDateQuerySchema,
+  startDate: startDateQuerySchema,
+  endDate: endDateQuerySchema,
 });
 
 // ── Lifecycle Schemas ────────────────────────────────────────────────────────

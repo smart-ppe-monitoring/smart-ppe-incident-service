@@ -48,6 +48,27 @@ import { AppError } from "../../common/errors/app-error";
 import { ERROR_CODE } from "../../common/errors/error-code";
 import { isUuid } from "../../common/helpers/uuid.helper";
 
+const ISO_DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Chuẩn hóa ranh giới ngày `YYYY-MM-DD` theo múi giờ Việt Nam (UTC+7);
+ * giữ nguyên đối tượng `Date` hoặc chuỗi ISO đã có offset/UTC.
+ */
+export function parseIncidentDateBound(
+  value: Date | string,
+  bound: "start" | "end",
+): Date {
+  if (value instanceof Date) {
+    return value;
+  }
+  const trimmed = value.trim();
+  if (ISO_DATE_ONLY_REGEX.test(trimmed)) {
+    const suffix = bound === "start" ? "00:00:00.000+07:00" : "23:59:59.999+07:00";
+    return new Date(`${trimmed}T${suffix}`);
+  }
+  return new Date(value);
+}
+
 const COMPACT_INCIDENT_SELECT = {
   id: true,
   siteId: true,
@@ -631,10 +652,10 @@ export class IncidentRepository {
     if (fromDate || toDate) {
       where.detectedAt = {};
       if (fromDate) {
-        where.detectedAt.gte = new Date(fromDate);
+        where.detectedAt.gte = parseIncidentDateBound(fromDate, "start");
       }
       if (toDate) {
-        where.detectedAt.lte = new Date(toDate);
+        where.detectedAt.lte = parseIncidentDateBound(toDate, "end");
       }
     }
 
@@ -691,10 +712,10 @@ export class IncidentRepository {
     if (fromDate || toDate) {
       where.detectedAt = {};
       if (fromDate) {
-        where.detectedAt.gte = new Date(fromDate);
+        where.detectedAt.gte = parseIncidentDateBound(fromDate, "start");
       }
       if (toDate) {
-        where.detectedAt.lte = new Date(toDate);
+        where.detectedAt.lte = parseIncidentDateBound(toDate, "end");
       }
     }
 
@@ -754,10 +775,16 @@ export class IncidentRepository {
     const fromDate = query.startDate || query.fromDate;
     const toDate = query.endDate || query.toDate;
     if (fromDate) {
-      sqlConditions.push(IncidentPrisma.sql`detected_at >= ${new Date(fromDate)}`);
+      const startBound = parseIncidentDateBound(fromDate, "start");
+      sqlConditions.push(
+        IncidentPrisma.sql`detected_at >= (${startBound}::timestamptz AT TIME ZONE 'UTC')`,
+      );
     }
     if (toDate) {
-      sqlConditions.push(IncidentPrisma.sql`detected_at <= ${new Date(toDate)}`);
+      const endBound = parseIncidentDateBound(toDate, "end");
+      sqlConditions.push(
+        IncidentPrisma.sql`detected_at <= (${endBound}::timestamptz AT TIME ZONE 'UTC')`,
+      );
     }
 
     return {
@@ -1041,14 +1068,14 @@ export class IncidentRepository {
           }>
         >`
           SELECT
-            TO_CHAR(detected_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS stat_date,
+            TO_CHAR((detected_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS stat_date,
             COUNT(*)::bigint AS total_incidents,
             COUNT(*) FILTER (WHERE status = 'CONFIRMED')::bigint AS true_violations,
             COUNT(*) FILTER (WHERE status = 'DISMISSED')::bigint AS false_alarms,
             COUNT(*) FILTER (WHERE status IN ('RESOLVED', 'CLOSED'))::bigint AS resolved_count
           FROM incidents
           ${sqlWhere}
-          GROUP BY TO_CHAR(detected_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+          GROUP BY TO_CHAR((detected_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
           ORDER BY stat_date ASC
         `,
         this.db.$queryRaw<
@@ -1059,7 +1086,7 @@ export class IncidentRepository {
           }>
         >`
           SELECT
-            EXTRACT(HOUR FROM (detected_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS hour,
+            EXTRACT(HOUR FROM ((detected_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS hour,
             UPPER(severity) AS severity,
             COUNT(*)::bigint AS total_count
           FROM incidents
@@ -1364,8 +1391,8 @@ export class IncidentRepository {
     const toDate = query.endDate || query.toDate;
     if (fromDate || toDate) {
       where.detectedAt = {};
-      if (fromDate) where.detectedAt.gte = new Date(fromDate);
-      if (toDate) where.detectedAt.lte = new Date(toDate);
+      if (fromDate) where.detectedAt.gte = parseIncidentDateBound(fromDate, "start");
+      if (toDate) where.detectedAt.lte = parseIncidentDateBound(toDate, "end");
     }
 
     if (query.label === "FALSE_ALARM") {
@@ -1600,11 +1627,17 @@ export class IncidentRepository {
     const ftsToDate = query.endDate || query.toDate;
 
     if (ftsFromDate) {
-      whereConditions.push(IncidentPrisma.sql`i.detected_at >= ${new Date(ftsFromDate)}`);
+      const startBound = parseIncidentDateBound(ftsFromDate, "start");
+      whereConditions.push(
+        IncidentPrisma.sql`i.detected_at >= (${startBound}::timestamptz AT TIME ZONE 'UTC')`,
+      );
     }
 
     if (ftsToDate) {
-      whereConditions.push(IncidentPrisma.sql`i.detected_at <= ${new Date(ftsToDate)}`);
+      const endBound = parseIncidentDateBound(ftsToDate, "end");
+      whereConditions.push(
+        IncidentPrisma.sql`i.detected_at <= (${endBound}::timestamptz AT TIME ZONE 'UTC')`,
+      );
     }
 
     const whereClause = IncidentPrisma.sql`WHERE ${IncidentPrisma.join(whereConditions, " AND ")}`;
@@ -2816,10 +2849,10 @@ export class IncidentRepository {
     if (fromDate || toDate) {
       baseWhere.capturedAt = {};
       if (fromDate) {
-        baseWhere.capturedAt.gte = new Date(fromDate);
+        baseWhere.capturedAt.gte = parseIncidentDateBound(fromDate, "start");
       }
       if (toDate) {
-        baseWhere.capturedAt.lte = new Date(toDate);
+        baseWhere.capturedAt.lte = parseIncidentDateBound(toDate, "end");
       }
     }
 
