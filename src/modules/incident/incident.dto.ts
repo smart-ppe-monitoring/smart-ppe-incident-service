@@ -154,6 +154,7 @@ export interface IncidentQueryDto {
   siteId?: string;
   cameraId?: string;
   cameraIds?: string[];
+  ids?: string[];
   assignedTo?: string;
   assignedToMe?: boolean;
   hasActiveAssignment?: boolean;
@@ -312,6 +313,18 @@ export interface IncidentCommentItemDto {
   createdAt: Date;
 }
 
+export interface IncidentStatusHistoryItemDto {
+  id: string;
+  incidentId?: string;
+  oldStatus: IncidentStatus | string | null;
+  newStatus: IncidentStatus | string;
+  changedBy: string;
+  changedByName?: string;
+  changedByRole?: string;
+  reason?: string | null;
+  changedAt: Date;
+}
+
 export interface IncidentItemDto {
   id: string;
   siteId: string;
@@ -330,6 +343,7 @@ export interface IncidentItemDto {
   evidences?: IncidentEvidenceItemDto[];
   assignments?: IncidentAssignmentItemDto[];
   comments?: IncidentCommentItemDto[];
+  statusHistory?: IncidentStatusHistoryItemDto[];
   _count?: {
     evidences: number;
     comments: number;

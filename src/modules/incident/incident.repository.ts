@@ -558,6 +558,10 @@ export class IncidentRepository {
 
     const where: IncidentPrisma.IncidentWhereInput = {};
 
+    if (Array.isArray(query.ids) && query.ids.length > 0) {
+      where.id = { in: query.ids };
+    }
+
     if (query.siteId) {
       if (!siteFilter || siteFilter.includes(query.siteId)) {
         where.siteId = query.siteId;
@@ -1484,6 +1488,20 @@ export class IncidentRepository {
     const whereConditions: IncidentPrisma.Sql[] = [
       IncidentPrisma.sql`to_tsvector('simple', coalesce(i.description, '') || ' ' || coalesce(i.violation_type, '')) @@ to_tsquery('simple', ${tsQuery})`,
     ];
+
+    if (Array.isArray(query.ids) && query.ids.length > 0) {
+      const validIds = query.ids.filter((id) => isUuid(id));
+      if (validIds.length === 0) {
+        whereConditions.push(IncidentPrisma.sql`FALSE`);
+      } else {
+        whereConditions.push(
+          IncidentPrisma.sql`i.id IN (${IncidentPrisma.join(
+            validIds.map((id) => IncidentPrisma.sql`${id}::uuid`),
+            ", ",
+          )})`,
+        );
+      }
+    }
 
     if (query.siteId) {
       if (!siteFilter || siteFilter.includes(query.siteId)) {

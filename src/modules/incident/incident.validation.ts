@@ -23,17 +23,26 @@ const booleanQuerySchema = z
   ])
   .optional();
 
-const uuidListQuerySchema = z.preprocess((val) => {
-  if (val === undefined || val === null || val === "") return undefined;
-  if (Array.isArray(val)) return val;
-  if (typeof val === "string") {
-    return val
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-  }
-  return val;
-}, z.array(uuidSchema).max(100, "Tối đa 100 cameraIds trong một truy vấn").optional());
+const makeUuidListQuerySchema = (maxMessage: string) =>
+  z.preprocess((val) => {
+    if (val === undefined || val === null || val === "") return undefined;
+    if (Array.isArray(val)) return val;
+    if (typeof val === "string") {
+      const items = val
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return items.length > 0 ? items : undefined;
+    }
+    return val;
+  }, z.array(uuidSchema).max(100, maxMessage).optional());
+
+const uuidListQuerySchema = makeUuidListQuerySchema(
+  "Tối đa 100 cameraIds trong một truy vấn",
+);
+const incidentIdsListQuerySchema = makeUuidListQuerySchema(
+  "Tối đa 100 ids trong một truy vấn",
+);
 
 export const incidentIdParamSchema = z.object({
   id: uuidSchema,
@@ -295,6 +304,7 @@ export const incidentQuerySchema = z.object({
   siteId: uuidSchema.optional(),
   cameraId: uuidSchema.optional(),
   cameraIds: uuidListQuerySchema,
+  ids: incidentIdsListQuerySchema,
   assignedTo: uuidSchema.optional(),
   assignedToMe: booleanQuerySchema,
   hasActiveAssignment: booleanQuerySchema,

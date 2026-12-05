@@ -3,6 +3,7 @@ import {
   IncidentRepository,
   incidentRepository,
   isDeduplicatedIncident,
+  SYSTEM_ACTOR_UUID,
 } from "./incident.repository";
 import {
   EvidenceStorageService,
@@ -292,6 +293,48 @@ export class IncidentService {
     };
   }
 
+  private enrichStatusHistory<T extends Record<string, any>>(
+    entry: T,
+    userMap: Map<string, IncidentSiteUserInfo>,
+  ): T & { changedByName?: string; changedByRole?: string } {
+    if (!entry || typeof entry !== "object") {
+      return entry;
+    }
+
+    if (entry.changedBy === SYSTEM_ACTOR_UUID) {
+      return {
+        ...entry,
+        changedByName: "Hệ thống AI",
+        changedByRole: "SYSTEM",
+      };
+    }
+
+    const matched =
+      typeof entry.changedBy === "string"
+        ? userMap.get(entry.changedBy)
+        : undefined;
+    const changedByName =
+      matched?.fullName?.trim() ||
+      matched?.email?.trim() ||
+      (typeof entry.changedByName === "string"
+        ? entry.changedByName.trim()
+        : "");
+    const changedByRole =
+      matched?.role?.trim() ||
+      (typeof entry.changedByRole === "string"
+        ? entry.changedByRole.trim()
+        : "");
+
+    const enriched: Record<string, any> = { ...entry };
+    if (changedByName) {
+      enriched.changedByName = changedByName;
+    }
+    if (changedByRole) {
+      enriched.changedByRole = changedByRole;
+    }
+    return enriched as T & { changedByName?: string; changedByRole?: string };
+  }
+
   private async enrichIncidentsAssignments(
     incidents: IncidentItemDto[],
   ): Promise<IncidentItemDto[]> {
@@ -347,29 +390,45 @@ export class IncidentService {
       Array.isArray(incident.comments) && incident.comments.length > 0;
     const hasAssignments =
       Array.isArray(incident.assignments) && incident.assignments.length > 0;
+    const hasStatusHistory =
+      Array.isArray(incident.statusHistory) && incident.statusHistory.length > 0;
 
-    if (!hasComments && !hasAssignments) {
+    if (!hasComments && !hasAssignments && !hasStatusHistory) {
       return incident;
     }
 
-    const userMap = await this.fetchSiteUserMap(incident.siteId);
-    if (userMap.size === 0) {
-      return incident;
-    }
+    const needsSiteDirectory =
+      hasComments ||
+      hasAssignments ||
+      (hasStatusHistory &&
+        incident.statusHistory.some(
+          (h: any) => h?.changedBy && h.changedBy !== SYSTEM_ACTOR_UUID,
+        ));
+
+    const userMap = needsSiteDirectory
+      ? await this.fetchSiteUserMap(incident.siteId)
+      : new Map<string, IncidentSiteUserInfo>();
 
     return {
       ...incident,
-      ...(hasComments
+      ...(hasComments && userMap.size > 0
         ? {
             comments: incident.comments.map((c: any) =>
               this.enrichComment(c, userMap),
             ),
           }
         : {}),
-      ...(hasAssignments
+      ...(hasAssignments && userMap.size > 0
         ? {
             assignments: incident.assignments.map((a: any) =>
               this.enrichAssignment(a, userMap),
+            ),
+          }
+        : {}),
+      ...(hasStatusHistory
+        ? {
+            statusHistory: incident.statusHistory.map((h: any) =>
+              this.enrichStatusHistory(h, userMap),
             ),
           }
         : {}),
