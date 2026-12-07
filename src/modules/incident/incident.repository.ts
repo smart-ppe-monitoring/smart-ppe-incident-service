@@ -839,9 +839,10 @@ export class IncidentRepository {
               )
           )::int AS "confirmedAssigned",
           COUNT(*) FILTER (WHERE i.severity::text = ${INCIDENT_SEVERITY.CRITICAL})::int AS critical,
-          COUNT(*) FILTER (WHERE i.status::text IN (${INCIDENT_STATUS.RESOLVED}, ${INCIDENT_STATUS.CLOSED}))::int AS resolved,
+          COUNT(*) FILTER (WHERE i.status::text = ${INCIDENT_STATUS.RESOLVED} OR (i.status::text = ${INCIDENT_STATUS.CLOSED} AND i.resolved_at IS NOT NULL))::int AS resolved,
+          COUNT(*) FILTER (WHERE i.status::text = ${INCIDENT_STATUS.RESOLVED})::int AS "awaitingAcceptance",
           COUNT(*) FILTER (WHERE i.status::text = ${INCIDENT_STATUS.CLOSED})::int AS closed,
-          COUNT(*) FILTER (WHERE i.status::text = ${INCIDENT_STATUS.DISMISSED})::int AS dismissed
+          COUNT(*) FILTER (WHERE i.status::text = ${INCIDENT_STATUS.DISMISSED} OR (i.status::text = ${INCIDENT_STATUS.CLOSED} AND i.resolved_at IS NULL))::int AS dismissed
         FROM "incidents" i
         ${sqlFilter.sqlWhere}
       `;
@@ -854,6 +855,9 @@ export class IncidentRepository {
         confirmedAssigned: Number(row?.confirmedAssigned ?? 0),
         critical: Number(row?.critical ?? 0),
         resolved: Number(row?.resolved ?? 0),
+        ...(typeof row?.awaitingAcceptance === "number"
+          ? { awaitingAcceptance: Number(row.awaitingAcceptance) }
+          : {}),
         closed: Number(row?.closed ?? 0),
         dismissed: Number(row?.dismissed ?? 0),
       };
@@ -910,7 +914,10 @@ export class IncidentRepository {
       this.db.incident.count({
         where: {
           ...where,
-          status: { in: [INCIDENT_STATUS.RESOLVED, INCIDENT_STATUS.CLOSED] },
+          OR: [
+            { status: INCIDENT_STATUS.RESOLVED },
+            { status: INCIDENT_STATUS.CLOSED, resolvedAt: { not: null } },
+          ],
         },
       }),
       this.db.incident.count({
@@ -922,7 +929,10 @@ export class IncidentRepository {
       this.db.incident.count({
         where: {
           ...where,
-          status: INCIDENT_STATUS.DISMISSED,
+          OR: [
+            { status: INCIDENT_STATUS.DISMISSED },
+            { status: INCIDENT_STATUS.CLOSED, resolvedAt: null },
+          ],
         },
       }),
     ]);
@@ -957,10 +967,10 @@ export class IncidentRepository {
       falseAlarms: 0,
       meanTimeToResolveHours: 0,
       severityBreakdown: {
-        CRITICAL: { count: 0, resolved: 0, actualMttrMinutes: 0 },
-        HIGH: { count: 0, resolved: 0, actualMttrMinutes: 0 },
-        MEDIUM: { count: 0, resolved: 0, actualMttrMinutes: 0 },
-        LOW: { count: 0, resolved: 0, actualMttrMinutes: 0 },
+        CRITICAL: { count: 0, pending: 0, confirmed: 0, resolved: 0, dismissed: 0, actualMttrMinutes: 0 },
+        HIGH: { count: 0, pending: 0, confirmed: 0, resolved: 0, dismissed: 0, actualMttrMinutes: 0 },
+        MEDIUM: { count: 0, pending: 0, confirmed: 0, resolved: 0, dismissed: 0, actualMttrMinutes: 0 },
+        LOW: { count: 0, pending: 0, confirmed: 0, resolved: 0, dismissed: 0, actualMttrMinutes: 0 },
       },
       byViolationType: [],
       byCamera: [],
@@ -998,11 +1008,11 @@ export class IncidentRepository {
           SELECT
             COUNT(*)::bigint AS total_incidents,
             COUNT(*) FILTER (WHERE status = 'PENDING_REVIEW')::bigint AS open_incidents,
-            COUNT(*) FILTER (WHERE status IN ('RESOLVED', 'CLOSED'))::bigint AS resolved_incidents,
-            COUNT(*) FILTER (WHERE status = 'CONFIRMED')::bigint AS true_violations,
-            COUNT(*) FILTER (WHERE status = 'DISMISSED')::bigint AS false_alarms,
+            COUNT(*) FILTER (WHERE status = 'RESOLVED' OR (status = 'CLOSED' AND resolved_at IS NOT NULL))::bigint AS resolved_incidents,
+            COUNT(*) FILTER (WHERE status IN ('CONFIRMED', 'RESOLVED') OR (status = 'CLOSED' AND resolved_at IS NOT NULL))::bigint AS true_violations,
+            COUNT(*) FILTER (WHERE status = 'DISMISSED' OR (status = 'CLOSED' AND resolved_at IS NULL))::bigint AS false_alarms,
             AVG(EXTRACT(EPOCH FROM (resolved_at - detected_at)) / 3600.0)
-              FILTER (WHERE status IN ('RESOLVED', 'CLOSED') AND resolved_at IS NOT NULL AND resolved_at >= detected_at) AS avg_mttr_hours
+              FILTER (WHERE (status = 'RESOLVED' OR (status = 'CLOSED' AND resolved_at IS NOT NULL)) AND resolved_at IS NOT NULL AND resolved_at >= detected_at) AS avg_mttr_hours
           FROM incidents
           ${sqlWhere}
         `,
@@ -1010,16 +1020,22 @@ export class IncidentRepository {
           Array<{
             severity: string;
             total_count: bigint | number;
+            pending_count: bigint | number;
+            confirmed_count: bigint | number;
             resolved_count: bigint | number;
+            dismissed_count: bigint | number;
             avg_mttr_minutes: number | null;
           }>
         >`
           SELECT
             UPPER(severity) AS severity,
             COUNT(*)::bigint AS total_count,
-            COUNT(*) FILTER (WHERE status IN ('RESOLVED', 'CLOSED'))::bigint AS resolved_count,
+            COUNT(*) FILTER (WHERE status = 'PENDING_REVIEW')::bigint AS pending_count,
+            COUNT(*) FILTER (WHERE status = 'CONFIRMED')::bigint AS confirmed_count,
+            COUNT(*) FILTER (WHERE status = 'RESOLVED' OR (status = 'CLOSED' AND resolved_at IS NOT NULL))::bigint AS resolved_count,
+            COUNT(*) FILTER (WHERE status = 'DISMISSED' OR (status = 'CLOSED' AND resolved_at IS NULL))::bigint AS dismissed_count,
             AVG(EXTRACT(EPOCH FROM (resolved_at - detected_at)) / 60.0)
-              FILTER (WHERE status IN ('RESOLVED', 'CLOSED') AND resolved_at IS NOT NULL AND resolved_at >= detected_at) AS avg_mttr_minutes
+              FILTER (WHERE (status = 'RESOLVED' OR (status = 'CLOSED' AND resolved_at IS NOT NULL)) AND resolved_at IS NOT NULL AND resolved_at >= detected_at) AS avg_mttr_minutes
           FROM incidents
           ${sqlWhere}
           GROUP BY UPPER(severity)
@@ -1052,8 +1068,8 @@ export class IncidentRepository {
             camera_id::text AS camera_id,
             COUNT(*)::bigint AS total_violations,
             COUNT(*) FILTER (WHERE status = 'CONFIRMED')::bigint AS confirmed_count,
-            COUNT(*) FILTER (WHERE status = 'DISMISSED')::bigint AS false_alarm_count,
-            COUNT(*) FILTER (WHERE status IN ('RESOLVED', 'CLOSED'))::bigint AS resolved_count
+            COUNT(*) FILTER (WHERE status = 'DISMISSED' OR (status = 'CLOSED' AND resolved_at IS NULL))::bigint AS false_alarm_count,
+            COUNT(*) FILTER (WHERE status = 'RESOLVED' OR (status = 'CLOSED' AND resolved_at IS NOT NULL))::bigint AS resolved_count
           FROM incidents
           ${sqlWhere}
           GROUP BY camera_id
@@ -1070,9 +1086,9 @@ export class IncidentRepository {
           SELECT
             TO_CHAR((detected_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS stat_date,
             COUNT(*)::bigint AS total_incidents,
-            COUNT(*) FILTER (WHERE status = 'CONFIRMED')::bigint AS true_violations,
-            COUNT(*) FILTER (WHERE status = 'DISMISSED')::bigint AS false_alarms,
-            COUNT(*) FILTER (WHERE status IN ('RESOLVED', 'CLOSED'))::bigint AS resolved_count
+            COUNT(*) FILTER (WHERE status IN ('CONFIRMED', 'RESOLVED') OR (status = 'CLOSED' AND resolved_at IS NOT NULL))::bigint AS true_violations,
+            COUNT(*) FILTER (WHERE status = 'DISMISSED' OR (status = 'CLOSED' AND resolved_at IS NULL))::bigint AS false_alarms,
+            COUNT(*) FILTER (WHERE status = 'RESOLVED' OR (status = 'CLOSED' AND resolved_at IS NOT NULL))::bigint AS resolved_count
           FROM incidents
           ${sqlWhere}
           GROUP BY TO_CHAR((detected_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
@@ -1110,8 +1126,8 @@ export class IncidentRepository {
             UPPER(severity) AS severity,
             COUNT(*)::bigint AS total_count,
             COUNT(*) FILTER (WHERE status = 'CONFIRMED')::bigint AS confirmed_count,
-            COUNT(*) FILTER (WHERE status IN ('RESOLVED', 'CLOSED'))::bigint AS resolved_count,
-            COUNT(*) FILTER (WHERE status = 'DISMISSED')::bigint AS false_alarm_count
+            COUNT(*) FILTER (WHERE status = 'RESOLVED' OR (status = 'CLOSED' AND resolved_at IS NOT NULL))::bigint AS resolved_count,
+            COUNT(*) FILTER (WHERE status = 'DISMISSED' OR (status = 'CLOSED' AND resolved_at IS NULL))::bigint AS false_alarm_count
           FROM incidents
           ${sqlWhere}
           GROUP BY camera_id, violation_type, UPPER(severity)
@@ -1173,7 +1189,10 @@ export class IncidentRepository {
           const key = sev as keyof IncidentAnalyticsSummaryDto["severityBreakdown"];
           result.severityBreakdown[key] = {
             count: Number(r.total_count ?? 0),
+            pending: Number(r.pending_count ?? 0),
+            confirmed: Number(r.confirmed_count ?? 0),
             resolved: Number(r.resolved_count ?? 0),
+            dismissed: Number(r.dismissed_count ?? 0),
             actualMttrMinutes:
               r.avg_mttr_minutes !== null && r.avg_mttr_minutes !== undefined
                 ? Number(Number(r.avg_mttr_minutes).toFixed(1))
@@ -1205,12 +1224,20 @@ export class IncidentRepository {
     let totalMttrCount = 0;
     const sevStats: Record<
       keyof IncidentAnalyticsSummaryDto["severityBreakdown"],
-      { count: number; resolved: number; mttrMinSum: number; mttrCount: number }
+      {
+        count: number;
+        pending: number;
+        confirmed: number;
+        resolved: number;
+        dismissed: number;
+        mttrMinSum: number;
+        mttrCount: number;
+      }
     > = {
-      CRITICAL: { count: 0, resolved: 0, mttrMinSum: 0, mttrCount: 0 },
-      HIGH: { count: 0, resolved: 0, mttrMinSum: 0, mttrCount: 0 },
-      MEDIUM: { count: 0, resolved: 0, mttrMinSum: 0, mttrCount: 0 },
-      LOW: { count: 0, resolved: 0, mttrMinSum: 0, mttrCount: 0 },
+      CRITICAL: { count: 0, pending: 0, confirmed: 0, resolved: 0, dismissed: 0, mttrMinSum: 0, mttrCount: 0 },
+      HIGH: { count: 0, pending: 0, confirmed: 0, resolved: 0, dismissed: 0, mttrMinSum: 0, mttrCount: 0 },
+      MEDIUM: { count: 0, pending: 0, confirmed: 0, resolved: 0, dismissed: 0, mttrMinSum: 0, mttrCount: 0 },
+      LOW: { count: 0, pending: 0, confirmed: 0, resolved: 0, dismissed: 0, mttrMinSum: 0, mttrCount: 0 },
     };
 
     const violationMap = new Map<string, { violationType: string; severity: string; count: number }>();
@@ -1225,27 +1252,32 @@ export class IncidentRepository {
       const severity = String(row.severity || "MEDIUM").toUpperCase();
       const violationType = String(row.violationType || "NO_HELMET");
       const cameraId = typeof row.cameraId === "string" && row.cameraId.trim() ? row.cameraId.trim() : null;
+      const isRemediated =
+        status === INCIDENT_STATUS.RESOLVED ||
+        (status === INCIDENT_STATUS.CLOSED && Boolean(row.resolvedAt));
+      const isFalseAlarm =
+        status === INCIDENT_STATUS.DISMISSED ||
+        (status === INCIDENT_STATUS.CLOSED && !row.resolvedAt);
 
       if (status === INCIDENT_STATUS.PENDING_REVIEW) emptyResult.openIncidents++;
       else if (status === INCIDENT_STATUS.CONFIRMED) emptyResult.trueViolations++;
-      else if (status === INCIDENT_STATUS.DISMISSED) emptyResult.falseAlarms++;
-      else if (status === INCIDENT_STATUS.RESOLVED || status === INCIDENT_STATUS.CLOSED) {
+      else if (isRemediated) {
         emptyResult.resolvedIncidents++;
+        emptyResult.trueViolations++;
+      } else if (isFalseAlarm) {
+        emptyResult.falseAlarms++;
       }
 
       if (severity in sevStats) {
         const sKey = severity as keyof typeof sevStats;
         sevStats[sKey].count++;
-        if (status === INCIDENT_STATUS.RESOLVED || status === INCIDENT_STATUS.CLOSED) {
-          sevStats[sKey].resolved++;
-        }
+        if (status === INCIDENT_STATUS.PENDING_REVIEW) sevStats[sKey].pending++;
+        else if (status === INCIDENT_STATUS.CONFIRMED) sevStats[sKey].confirmed++;
+        else if (isRemediated) sevStats[sKey].resolved++;
+        else if (isFalseAlarm) sevStats[sKey].dismissed++;
       }
 
-      if (
-        (status === INCIDENT_STATUS.RESOLVED || status === INCIDENT_STATUS.CLOSED) &&
-        row.detectedAt &&
-        row.resolvedAt
-      ) {
+      if (isRemediated && row.detectedAt && row.resolvedAt) {
         const diffMs = new Date(row.resolvedAt).getTime() - new Date(row.detectedAt).getTime();
         if (Number.isFinite(diffMs) && diffMs >= 0) {
           totalMttrHours += diffMs / (1000 * 3600);
@@ -1273,8 +1305,8 @@ export class IncidentRepository {
         };
         cEntry.totalViolations++;
         if (status === INCIDENT_STATUS.CONFIRMED) cEntry.confirmedCount++;
-        else if (status === INCIDENT_STATUS.DISMISSED) cEntry.falseAlarmCount++;
-        else if (status === INCIDENT_STATUS.RESOLVED || status === INCIDENT_STATUS.CLOSED) {
+        else if (isFalseAlarm) cEntry.falseAlarmCount++;
+        else if (isRemediated) {
           cEntry.resolvedCount++;
         }
         cameraMap.set(cameraId, cEntry);
@@ -1295,9 +1327,10 @@ export class IncidentRepository {
           };
           dEntry.totalIncidents++;
           if (status === INCIDENT_STATUS.CONFIRMED) dEntry.trueViolations++;
-          else if (status === INCIDENT_STATUS.DISMISSED) dEntry.falseAlarms++;
-          else if (status === INCIDENT_STATUS.RESOLVED || status === INCIDENT_STATUS.CLOSED) {
+          else if (isFalseAlarm) dEntry.falseAlarms++;
+          else if (isRemediated) {
             dEntry.resolvedCount++;
+            dEntry.trueViolations++;
           }
           dateMap.set(dateKey, dEntry);
 
@@ -1320,8 +1353,8 @@ export class IncidentRepository {
       };
       rEntry.totalCount++;
       if (status === INCIDENT_STATUS.CONFIRMED) rEntry.confirmedCount++;
-      else if (status === INCIDENT_STATUS.DISMISSED) rEntry.falseAlarmCount++;
-      else if (status === INCIDENT_STATUS.RESOLVED || status === INCIDENT_STATUS.CLOSED) {
+      else if (isFalseAlarm) rEntry.falseAlarmCount++;
+      else if (isRemediated) {
         rEntry.resolvedCount++;
       }
       rollupMap.set(rKey, rEntry);
@@ -1332,7 +1365,10 @@ export class IncidentRepository {
     for (const key of Object.keys(sevStats) as Array<keyof typeof sevStats>) {
       emptyResult.severityBreakdown[key] = {
         count: sevStats[key].count,
+        pending: sevStats[key].pending,
+        confirmed: sevStats[key].confirmed,
         resolved: sevStats[key].resolved,
+        dismissed: sevStats[key].dismissed,
         actualMttrMinutes:
           sevStats[key].mttrCount > 0
             ? Number((sevStats[key].mttrMinSum / sevStats[key].mttrCount).toFixed(1))

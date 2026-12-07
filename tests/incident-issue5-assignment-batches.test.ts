@@ -224,9 +224,21 @@ describe("Issue #5: hasActiveAssignment, status-counts split, batchId/assignedBy
             }
             if (args.where?.status === INCIDENT_STATUS.CONFIRMED) return 7;
             if (args.where?.severity === "CRITICAL") return 1;
-            if (args.where?.status?.in) return 5;
+            if (
+              args.where?.status?.in ||
+              (Array.isArray(args.where?.OR) &&
+                args.where.OR.some((c: any) => c.status === INCIDENT_STATUS.RESOLVED))
+            ) {
+              return 5;
+            }
             if (args.where?.status === INCIDENT_STATUS.CLOSED) return 2;
-            if (args.where?.status === INCIDENT_STATUS.DISMISSED) return 1;
+            if (
+              args.where?.status === INCIDENT_STATUS.DISMISSED ||
+              (Array.isArray(args.where?.OR) &&
+                args.where.OR.some((c: any) => c.status === INCIDENT_STATUS.DISMISSED))
+            ) {
+              return 1;
+            }
             return 15;
           },
         },

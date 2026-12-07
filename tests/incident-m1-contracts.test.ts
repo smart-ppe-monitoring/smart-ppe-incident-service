@@ -221,4 +221,118 @@ describe("M1 Incident Contracts: Unconditional statusHistory enrichment & ids fi
     assert.equal(ftsRes.data.length, 1);
     assert.ok(sqlQueries.some((q) => q.includes("i.id IN") && q.includes(incId1) && q.includes(incId2)));
   });
+
+  it("M1-01 & M1-18: separates CLOSED with resolvedAt vs without resolvedAt and populates severityBreakdown status counts", async () => {
+    const cam1 = "01950000-0000-7000-8000-000000000c01";
+    const rows = [
+      {
+        cameraId: cam1,
+        violationType: VIOLATION_TYPE.NO_HELMET,
+        severity: "CRITICAL",
+        status: INCIDENT_STATUS.PENDING_REVIEW,
+        detectedAt: new Date("2026-12-05T08:00:00Z"),
+        resolvedAt: null,
+      },
+      {
+        cameraId: cam1,
+        violationType: VIOLATION_TYPE.NO_HELMET,
+        severity: "HIGH",
+        status: INCIDENT_STATUS.CONFIRMED,
+        detectedAt: new Date("2026-12-05T08:10:00Z"),
+        resolvedAt: null,
+      },
+      {
+        cameraId: cam1,
+        violationType: VIOLATION_TYPE.NO_HELMET,
+        severity: "HIGH",
+        status: INCIDENT_STATUS.RESOLVED,
+        detectedAt: new Date("2026-12-05T08:20:00Z"),
+        resolvedAt: new Date("2026-12-05T08:40:00Z"),
+      },
+      {
+        cameraId: cam1,
+        violationType: VIOLATION_TYPE.NO_VEST,
+        severity: "HIGH",
+        status: INCIDENT_STATUS.CLOSED,
+        detectedAt: new Date("2026-12-05T09:00:00Z"),
+        resolvedAt: new Date("2026-12-05T09:30:00Z"), // Closed after RESOLVED
+      },
+      {
+        cameraId: cam1,
+        violationType: VIOLATION_TYPE.NO_VEST,
+        severity: "LOW",
+        status: INCIDENT_STATUS.CLOSED,
+        detectedAt: new Date("2026-12-05T10:00:00Z"),
+        resolvedAt: null, // Closed after DISMISSED
+      },
+    ];
+
+    const summaryRepo = new IncidentRepository({
+      incident: {
+        findMany: async () => rows,
+      },
+    } as any);
+
+    const summary = await summaryRepo.getAnalyticsSummary({ siteId: siteA }, [siteA]);
+    assert.equal(summary.totalIncidents, 5);
+    assert.equal(summary.openIncidents, 1);
+    assert.equal(summary.resolvedIncidents, 2); // RESOLVED + CLOSED(with resolvedAt)
+    assert.equal(summary.trueViolations, 3); // CONFIRMED + RESOLVED + CLOSED(with resolvedAt)
+    assert.equal(summary.falseAlarms, 1); // CLOSED(without resolvedAt)
+    assert.deepEqual(summary.severityBreakdown.HIGH, {
+      count: 3,
+      pending: 0,
+      confirmed: 1,
+      resolved: 2,
+      dismissed: 0,
+      actualMttrMinutes: 25,
+    });
+    assert.deepEqual(summary.severityBreakdown.LOW, {
+      count: 1,
+      pending: 0,
+      confirmed: 0,
+      resolved: 0,
+      dismissed: 1,
+      actualMttrMinutes: 0,
+    });
+    assert.equal(summary.byDate.length, 1);
+    assert.equal(summary.byDate[0].trueViolations, 3);
+    assert.equal(summary.byDate[0].resolvedCount, 2);
+    assert.equal(summary.byDate[0].falseAlarms, 1);
+    assert.equal(summary.byCamera[0].confirmedCount, 1);
+    assert.equal(summary.byCamera[0].resolvedCount, 2);
+    assert.equal(summary.byCamera[0].falseAlarmCount, 1);
+
+    // Verify SQL path includes resolved_at distinction in getStatusCounts & getAnalyticsSummary
+    const rawQueries: string[] = [];
+    const sqlMockRepo = new IncidentRepository({
+      $queryRaw: async (strings: TemplateStringsArray) => {
+        rawQueries.push(strings.join(" "));
+        if (strings.join("").includes("confirmedUnassigned")) {
+          return [
+            {
+              total: 5,
+              pendingReview: 1,
+              confirmed: 1,
+              confirmedUnassigned: 1,
+              confirmedAssigned: 0,
+              critical: 1,
+              resolved: 2,
+              awaitingAcceptance: 1,
+              closed: 2,
+              dismissed: 1,
+            },
+          ];
+        }
+        return [];
+      },
+    } as any);
+
+    const counts = await sqlMockRepo.getStatusCounts({ siteId: siteA }, [siteA]);
+    assert.equal(counts.resolved, 2);
+    assert.equal(counts.awaitingAcceptance, 1);
+    assert.equal(counts.dismissed, 1);
+    assert.ok(rawQueries[0].includes("resolved_at IS NOT NULL"));
+    assert.ok(rawQueries[0].includes("resolved_at IS NULL"));
+  });
 });

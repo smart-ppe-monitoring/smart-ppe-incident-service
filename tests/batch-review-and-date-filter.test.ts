@@ -453,9 +453,21 @@ describe("Batch Review & Date Filter Suite", () => {
               }
               if (args.where?.status === INCIDENT_STATUS.CONFIRMED) return 4;
               if (args.where?.status === INCIDENT_STATUS.CLOSED) return 12;
-              if (args.where?.status === INCIDENT_STATUS.DISMISSED) return 3;
+              if (
+                args.where?.status === INCIDENT_STATUS.DISMISSED ||
+                (Array.isArray(args.where?.OR) &&
+                  args.where.OR.some((c: any) => c.status === INCIDENT_STATUS.DISMISSED))
+              ) {
+                return 3;
+              }
               if (args.where?.severity === "CRITICAL") return 5;
-              if (args.where?.status?.in) return 37;
+              if (
+                args.where?.status?.in ||
+                (Array.isArray(args.where?.OR) &&
+                  args.where.OR.some((c: any) => c.status === INCIDENT_STATUS.RESOLVED))
+              ) {
+                return 37;
+              }
               return 48; // total
             }),
           },

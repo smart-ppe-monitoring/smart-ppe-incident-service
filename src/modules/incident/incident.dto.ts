@@ -369,13 +369,17 @@ export interface IncidentStatusCountsDto {
   confirmedAssigned: number;
   critical: number;
   resolved: number;
+  awaitingAcceptance?: number;
   closed: number;
   dismissed: number;
 }
 
 export interface IncidentAnalyticsSeverityItemDto {
   count: number;
+  pending: number;
+  confirmed: number;
   resolved: number;
+  dismissed: number;
   actualMttrMinutes: number;
 }
 
