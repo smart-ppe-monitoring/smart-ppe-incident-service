@@ -459,7 +459,7 @@ export class IncidentRepository {
           if (typeof tx.outboxEvent?.create === "function") {
             await tx.outboxEvent.create({
               data: {
-                eventType: "ppe.incident.created",
+                eventType: INCIDENT_OUTBOX_EVENT.CREATED,
                 aggregateId: incident.id,
                 payload: {
                   incidentId: incident.id,
@@ -540,6 +540,29 @@ export class IncidentRepository {
     });
 
     return incident ? serializeIncident(incident) : null;
+  }
+
+  async findIncidentNotificationContext(id: string) {
+    const incident = await this.db.incident.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        siteId: true,
+        cameraId: true,
+        violationType: true,
+        severity: true,
+        description: true,
+        detectedAt: true,
+        status: true,
+        assignments: {
+          select: { assignedTo: true, status: true },
+        },
+        comments: {
+          select: { userId: true },
+        },
+      },
+    });
+    return incident ?? null;
   }
 
   async findIncidentByViolationId(violationId: string) {
@@ -1436,7 +1459,13 @@ export class IncidentRepository {
         { status: INCIDENT_STATUS.DISMISSED },
         {
           status: INCIDENT_STATUS.CLOSED,
-          statusHistory: { some: { newStatus: INCIDENT_STATUS.DISMISSED } },
+          OR: [
+            { statusHistory: { some: { newStatus: INCIDENT_STATUS.DISMISSED } } },
+            {
+              resolvedAt: null,
+              statusHistory: { none: { newStatus: INCIDENT_STATUS.CONFIRMED } },
+            },
+          ],
         },
       ];
     } else if (query.label === "TRUE_VIOLATION") {
@@ -1444,7 +1473,10 @@ export class IncidentRepository {
         { status: { in: [INCIDENT_STATUS.CONFIRMED, INCIDENT_STATUS.RESOLVED] } },
         {
           status: INCIDENT_STATUS.CLOSED,
-          statusHistory: { some: { newStatus: INCIDENT_STATUS.CONFIRMED } },
+          OR: [
+            { statusHistory: { some: { newStatus: INCIDENT_STATUS.CONFIRMED } } },
+            { resolvedAt: { not: null } },
+          ],
         },
       ];
     } else {
@@ -1488,7 +1520,10 @@ export class IncidentRepository {
         : undefined;
       const isFalseAlarm =
         serialized.status === INCIDENT_STATUS.DISMISSED ||
-        reviewEntry?.newStatus === INCIDENT_STATUS.DISMISSED;
+        reviewEntry?.newStatus === INCIDENT_STATUS.DISMISSED ||
+        (serialized.status === INCIDENT_STATUS.CLOSED &&
+          serialized.resolvedAt == null &&
+          reviewEntry?.newStatus !== INCIDENT_STATUS.CONFIRMED);
       const label: FeedbackDatasetLabel = isFalseAlarm
         ? "FALSE_ALARM"
         : "TRUE_VIOLATION";
@@ -1935,6 +1970,24 @@ export class IncidentRepository {
         }
 
         const validActorId = normalizeActorUuid(params.changedBy, false);
+        const now = new Date();
+        if (
+          (params.newStatus === INCIDENT_STATUS.RESOLVED ||
+            params.newStatus === INCIDENT_STATUS.DISMISSED ||
+            params.newStatus === INCIDENT_STATUS.CLOSED) &&
+          typeof tx.incidentAssignment?.updateMany === "function"
+        ) {
+          await tx.incidentAssignment.updateMany({
+            where: {
+              incidentId: params.incidentId,
+              status: ASSIGNMENT_STATUS.ACTIVE,
+            },
+            data: {
+              status: ASSIGNMENT_STATUS.COMPLETED,
+              unassignedAt: now,
+            },
+          });
+        }
         await tx.incidentStatusHistory.create({
           data: {
             incidentId: params.incidentId,
@@ -2069,6 +2122,7 @@ export class IncidentRepository {
         }
 
         const validIds = pendingIncidents.map((i: any) => i.id);
+        const now = new Date();
 
         const updateResult = await tx.incident.updateMany({
           where: {
@@ -2087,6 +2141,19 @@ export class IncidentRepository {
             409,
             ERROR_CODE.INVALID_STATUS_TRANSITION,
           );
+        }
+
+        if (typeof tx.incidentAssignment?.updateMany === "function") {
+          await tx.incidentAssignment.updateMany({
+            where: {
+              incidentId: { in: validIds },
+              status: ASSIGNMENT_STATUS.ACTIVE,
+            },
+            data: {
+              status: ASSIGNMENT_STATUS.COMPLETED,
+              unassignedAt: now,
+            },
+          });
         }
 
         const historyEntries = pendingIncidents.map((inc: any) => ({
@@ -2114,7 +2181,7 @@ export class IncidentRepository {
           typeof tx.outboxEvent?.create === "function"
         ) {
           const outboxEntries = pendingIncidents.map((inc: any) => ({
-            eventType: "ppe.incident.status_changed",
+            eventType: INCIDENT_OUTBOX_EVENT.STATUS_CHANGED,
             aggregateId: inc.id,
             payload: {
               incidentId: inc.id,
@@ -2269,6 +2336,20 @@ export class IncidentRepository {
 
     return this.db.$transaction(
       async (tx: any) => {
+        if (typeof tx.incident?.findMany === "function") {
+          const freshRows = await tx.incident.findMany({
+            where: { id: { in: assignedIds }, status: INCIDENT_STATUS.CONFIRMED },
+            select: { id: true },
+          });
+          const confirmedSet = new Set(freshRows.map((r: any) => r.id));
+          if (confirmedSet.size !== assignedIds.length) {
+            throw new AppError(
+              "Một số sự cố không còn ở trạng thái CONFIRMED để phân công, vui lòng tải lại",
+              409,
+              ERROR_CODE.INVALID_STATUS_TRANSITION,
+            );
+          }
+        }
         await tx.incidentAssignment.updateMany({
           where: {
             incidentId: { in: assignedIds },
@@ -2423,6 +2504,19 @@ export class IncidentRepository {
             409,
             ERROR_CODE.INVALID_STATUS_TRANSITION,
           );
+        }
+
+        if (typeof tx.incidentAssignment?.updateMany === "function") {
+          await tx.incidentAssignment.updateMany({
+            where: {
+              incidentId: { in: validIds },
+              status: ASSIGNMENT_STATUS.ACTIVE,
+            },
+            data: {
+              status: ASSIGNMENT_STATUS.COMPLETED,
+              unassignedAt: now,
+            },
+          });
         }
 
         if (params.sharedEvidence) {
@@ -2591,6 +2685,19 @@ export class IncidentRepository {
           );
         }
 
+        if (typeof tx.incidentAssignment?.updateMany === "function") {
+          await tx.incidentAssignment.updateMany({
+            where: {
+              incidentId: { in: validIds },
+              status: ASSIGNMENT_STATUS.ACTIVE,
+            },
+            data: {
+              status: ASSIGNMENT_STATUS.COMPLETED,
+              unassignedAt: now,
+            },
+          });
+        }
+
         await this.createStatusHistoryEntries(
           tx,
           closableIncidents.map((inc: any) => ({
@@ -2655,6 +2762,19 @@ export class IncidentRepository {
 
     return this.db.$transaction(
       async (tx: any) => {
+        if (typeof tx.incident?.findUnique === "function") {
+          const currentIncident = await tx.incident.findUnique({
+            where: { id: incidentId },
+            select: { status: true },
+          });
+          if (currentIncident && currentIncident.status !== INCIDENT_STATUS.CONFIRMED) {
+            throw new AppError(
+              "Trạng thái sự cố đã thay đổi, chỉ có thể phân công khi sự cố ở trạng thái CONFIRMED",
+              409,
+              ERROR_CODE.INVALID_STATUS_TRANSITION,
+            );
+          }
+        }
         // Đóng các phân công đang active trước đó nếu có
         await tx.incidentAssignment.updateMany({
           where: {

@@ -140,6 +140,7 @@ export class AiVisionKafkaConsumer {
         `[Incident Kafka Consumer] Failed to publish message to DLQ '${KAFKA_TOPICS.PPE_DEAD_LETTER_QUEUE}':`,
         dlqErr?.message || dlqErr,
       );
+      throw dlqErr;
     }
   }
 

@@ -6,14 +6,22 @@ import { PERMISSIONS } from "../common/constants/permission.constant";
 
 export function resolveSatellitePermissions(req: Request): Set<string> {
   if (!req.user) {
-    throw new AppError("Unauthorized", 401, ERROR_CODE.UNAUTHORIZED);
+    throw new AppError("Chưa xác thực người dùng", 401, ERROR_CODE.UNAUTHORIZED);
   }
 
   let userPermissions = new Set<string>();
+  const isAdmin = req.user.role === ROLES.ADMIN || req.user.role === "ADMIN";
 
-  if (Array.isArray(req.user.permissions) && req.user.permissions.length > 0) {
-    userPermissions = new Set(req.user.permissions);
-  } else if (req.user.role === ROLES.ADMIN || req.user.role === "ADMIN") {
+  if (Array.isArray(req.user.permissions)) {
+    if (req.user.permissions.length > 0) {
+      userPermissions = new Set(req.user.permissions);
+    } else if (isAdmin) {
+      userPermissions = new Set(Object.values(PERMISSIONS));
+    } else {
+      // Token non-admin cố tình truyền permissions: [] -> fail-closed (không nâng quyền lại theo role)
+      userPermissions = new Set<string>();
+    }
+  } else if (isAdmin) {
     userPermissions = new Set(Object.values(PERMISSIONS));
   } else if (req.user.role === ROLES.SAFETY_MANAGER || req.user.role === "SAFETY_MANAGER") {
     userPermissions = new Set([
@@ -86,7 +94,7 @@ export function requirePermission(...permissions: string[]) {
   return (req: Request, _res: Response, next: NextFunction): void => {
     try {
       if (!req.user) {
-        return next(new AppError("Unauthorized", 401, ERROR_CODE.UNAUTHORIZED));
+        return next(new AppError("Chưa xác thực người dùng", 401, ERROR_CODE.UNAUTHORIZED));
       }
 
       const userPermissions = resolveSatellitePermissions(req);
@@ -118,7 +126,7 @@ export function requireAnyPermission(...permissions: string[]) {
   return (req: Request, _res: Response, next: NextFunction): void => {
     try {
       if (!req.user) {
-        return next(new AppError("Unauthorized", 401, ERROR_CODE.UNAUTHORIZED));
+        return next(new AppError("Chưa xác thực người dùng", 401, ERROR_CODE.UNAUTHORIZED));
       }
 
       const userPermissions = resolveSatellitePermissions(req);

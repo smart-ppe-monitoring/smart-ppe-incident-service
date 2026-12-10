@@ -66,13 +66,25 @@ export function resolveEvidenceStorageKey(
   fallbackCameraCode: string,
   suffixName: string,
 ): string {
+  const safeCam = fallbackCameraCode.replace(/[^A-Za-z0-9_-]/g, "") || "CAM";
+  const normalizeCandidate = (candidate: string): string => {
+    const parts = candidate.split("/");
+    // Đảm bảo phân đoạn siteId (parts[1]) khớp đúng UUID công trường của camera để tránh lỗi 400
+    if (parts.length >= 3 && parts[0] === "evidences" && parts[1] !== fallbackSiteId) {
+      if (!isUuid(parts[1])) {
+        return `evidences/${fallbackSiteId}/${parts.slice(2).join("/")}`;
+      }
+    }
+    return candidate;
+  };
+
   const cleanExplicit = (explicitKey || "").trim();
   if (
     cleanExplicit.startsWith("evidences/") &&
     !cleanExplicit.includes("..") &&
     !cleanExplicit.includes("//")
   ) {
-    return cleanExplicit;
+    return normalizeCandidate(cleanExplicit);
   }
 
   const rawUrl = (url || "").trim();
@@ -87,12 +99,11 @@ export function resolveEvidenceStorageKey(
     if (match && match[1]) {
       const candidate = match[1].replace(/^\/+/, "");
       if (!candidate.includes("..") && !candidate.includes("//")) {
-        return candidate;
+        return normalizeCandidate(candidate);
       }
     }
   }
 
-  const safeCam = fallbackCameraCode.replace(/[^A-Za-z0-9_-]/g, "") || "CAM";
   return `evidences/${fallbackSiteId}/${safeCam}/${suffixName}`;
 }
 

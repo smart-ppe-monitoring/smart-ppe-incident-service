@@ -384,7 +384,14 @@ export class IncidentService {
   }
 
   async getIncidentById(id: string, userContext?: IncidentUserContext) {
-    const incident = await this.getRawIncidentById(id);
+    const incident = await this.repository.findIncidentById(id);
+    if (!incident) {
+      throw new AppError(
+        "Không tìm thấy sự cố vi phạm",
+        404,
+        ERROR_CODE.INCIDENT_NOT_FOUND,
+      );
+    }
     this.assertIncidentSiteAccess(incident.siteId, userContext);
     const hasComments =
       Array.isArray(incident.comments) && incident.comments.length > 0;
@@ -392,9 +399,17 @@ export class IncidentService {
       Array.isArray(incident.assignments) && incident.assignments.length > 0;
     const hasStatusHistory =
       Array.isArray(incident.statusHistory) && incident.statusHistory.length > 0;
+    const signedEvidences = await this.attachPresignedEvidences(
+      incident.evidences,
+    );
 
     if (!hasComments && !hasAssignments && !hasStatusHistory) {
-      return incident;
+      return {
+        ...incident,
+        ...(signedEvidences !== incident.evidences
+          ? { evidences: signedEvidences }
+          : {}),
+      };
     }
 
     const needsSiteDirectory =
@@ -411,6 +426,9 @@ export class IncidentService {
 
     return {
       ...incident,
+      ...(signedEvidences !== incident.evidences
+        ? { evidences: signedEvidences }
+        : {}),
       ...(hasComments && userMap.size > 0
         ? {
             comments: incident.comments.map((c: any) =>
@@ -517,6 +535,175 @@ export class IncidentService {
     return matched;
   }
 
+  private async verifyStoredEvidenceObject(
+    storageKey: string,
+    expectedChecksum?: string | null,
+  ): Promise<{ contentLength: number; checksum?: string }> {
+    const headInfo = await this.storage.headObject(storageKey);
+    if (!headInfo.exists) {
+      throw new AppError(
+        "Tệp bằng chứng chưa được tải lên hệ thống lưu trữ MinIO/S3",
+        400,
+        ERROR_CODE.FILE_NOT_FOUND,
+      );
+    }
+
+    if (!Number.isFinite(headInfo.contentLength) || headInfo.contentLength <= 0) {
+      throw new AppError(
+        "Tệp bằng chứng trên hệ thống lưu trữ rỗng (0 byte)",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    const MAX_PRESIGNED_EVIDENCE_BYTES = 500 * 1024 * 1024;
+    if (headInfo.contentLength > MAX_PRESIGNED_EVIDENCE_BYTES) {
+      throw new AppError(
+        "Kích thước tệp bằng chứng trên lưu trữ vượt quá giới hạn 500MB",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    if (headInfo.contentType && headInfo.contentType.trim().length > 0) {
+      const rawHeadMime = headInfo.contentType.split(";")[0].trim().toLowerCase();
+      const normalizedHeadMime =
+        rawHeadMime === "image/jpg" ? "image/jpeg" : rawHeadMime;
+      const isGenericBinary =
+        normalizedHeadMime === "application/octet-stream" ||
+        normalizedHeadMime === "binary/octet-stream";
+      if (
+        !isGenericBinary &&
+        !(ALLOWED_EVIDENCE_MIME_TYPES as readonly string[]).includes(
+          normalizedHeadMime,
+        )
+      ) {
+        throw new AppError(
+          `Định dạng tệp lưu trữ '${headInfo.contentType}' không được hỗ trợ cho bằng chứng số`,
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        );
+      }
+    }
+
+    if (
+      headInfo.sha256Checksum &&
+      expectedChecksum &&
+      headInfo.sha256Checksum.toLowerCase() !== expectedChecksum.trim().toLowerCase()
+    ) {
+      throw new AppError(
+        "Checksum bằng chứng không khớp với dữ liệu trên Object Storage",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    return {
+      contentLength: headInfo.contentLength,
+      checksum: headInfo.sha256Checksum,
+    };
+  }
+
+  private async signEvidenceStorageKeys(
+    keys: Iterable<string>,
+  ): Promise<Map<string, string>> {
+    const signedByKey = new Map<string, string>();
+    if (typeof this.storage?.getPresignedDownloadUrl !== "function") {
+      return signedByKey;
+    }
+    const uniqueKeys = Array.from(new Set(keys)).filter(
+      (k) => typeof k === "string" && Boolean(k.trim()),
+    );
+    await Promise.all(
+      uniqueKeys.map(async (storageKey) => {
+        try {
+          const url = await this.storage.getPresignedDownloadUrl(storageKey, 900);
+          if (typeof url === "string" && url.trim()) {
+            signedByKey.set(storageKey, url);
+          }
+        } catch {
+          // Không chặn hiển thị sự cố nếu Object Storage chậm/lỗi tạm thời
+        }
+      }),
+    );
+    return signedByKey;
+  }
+
+  private async attachPresignedEvidences<T extends { storageKey?: string | null }>(
+    evidences: T[] | undefined,
+  ): Promise<T[] | undefined> {
+    if (
+      !Array.isArray(evidences) ||
+      evidences.length === 0 ||
+      typeof this.storage?.getPresignedDownloadUrl !== "function"
+    ) {
+      return evidences;
+    }
+    const signedByKey = await this.signEvidenceStorageKeys(
+      evidences
+        .map((ev) => ev?.storageKey)
+        .filter((k): k is string => typeof k === "string" && Boolean(k)),
+    );
+    if (signedByKey.size === 0) {
+      return evidences;
+    }
+    return evidences.map((ev) => {
+      const signed = ev?.storageKey ? signedByKey.get(ev.storageKey) : undefined;
+      return signed ? { ...ev, presignedUrl: signed } : ev;
+    });
+  }
+
+  private async attachPresignedListThumbnails(
+    incidents: IncidentItemDto[],
+  ): Promise<IncidentItemDto[]> {
+    if (
+      !Array.isArray(incidents) ||
+      incidents.length === 0 ||
+      typeof this.storage?.getPresignedDownloadUrl !== "function"
+    ) {
+      return incidents;
+    }
+
+    const keys: string[] = [];
+    for (const inc of incidents) {
+      if (!Array.isArray(inc.evidences) || inc.evidences.length === 0) continue;
+      const primary =
+        inc.evidences.find(
+          (ev) => ev?.evidenceType === EVIDENCE_TYPE.SNAPSHOT && ev?.storageKey,
+        ) ||
+        inc.evidences.find(
+          (ev) =>
+            ev?.evidenceType === EVIDENCE_TYPE.REFERENCE_SNAPSHOT && ev?.storageKey,
+        ) ||
+        inc.evidences.find((ev) => Boolean(ev?.storageKey));
+      if (primary?.storageKey) {
+        keys.push(primary.storageKey);
+      }
+    }
+
+    if (keys.length === 0) {
+      return incidents;
+    }
+
+    const signedByKey = await this.signEvidenceStorageKeys(keys);
+    if (signedByKey.size === 0) {
+      return incidents;
+    }
+
+    return incidents.map((inc) => {
+      if (!Array.isArray(inc.evidences) || inc.evidences.length === 0) {
+        return inc;
+      }
+      return {
+        ...inc,
+        evidences: inc.evidences.map((ev) => {
+          const signed = ev?.storageKey ? signedByKey.get(ev.storageKey) : undefined;
+          return signed ? { ...ev, presignedUrl: signed } : ev;
+        }),
+      };
+    });
+  }
+
   private emptyIncidentPage(
     query: IncidentQueryDto,
   ): PaginatedResultDto<IncidentItemDto> {
@@ -573,10 +760,11 @@ export class IncidentService {
         ? await this.repository.searchFts(effectiveQuery, siteFilter)
         : await this.repository.findAllIncidents(effectiveQuery, siteFilter);
 
-    const enrichedData = await this.enrichIncidentsAssignments(result.data);
+    const enrichedAssignments = await this.enrichIncidentsAssignments(result.data);
+    const withThumbnails = await this.attachPresignedListThumbnails(enrichedAssignments);
     return {
       ...result,
-      data: enrichedData,
+      data: withThumbnails,
     };
   }
 
@@ -776,7 +964,37 @@ export class IncidentService {
       );
     }
 
+    const actorId = userContext?.id;
     const deleted = await this.repository.deleteIncident(id);
+
+    // Ghi nhận Chain-of-Custody DELETE cho từng bằng chứng bị xóa cùng sự cố
+    if (
+      actorId &&
+      Array.isArray(incident.evidences) &&
+      incident.evidences.length > 0 &&
+      typeof this.repository.logEvidenceAccess === "function"
+    ) {
+      await Promise.all(
+        incident.evidences.map((ev: any) =>
+          this.repository
+            .logEvidenceAccess({
+              evidenceId: ev.id,
+              userId: actorId,
+              action: EVIDENCE_ACCESS_ACTION.DELETE,
+              incidentId: id,
+              siteId: incident.siteId ?? null,
+              fileName: ev.fileName ?? null,
+              storageKey: ev.storageKey ?? null,
+            })
+            .catch((err) => {
+              console.warn(
+                `[IncidentService] Không thể ghi log DELETE bằng chứng '${ev.id}' khi xóa sự cố:`,
+                err?.message || err,
+              );
+            }),
+        ),
+      );
+    }
 
     // SEC-03 / GRP-P2-02: Xóa DB trước, sau đó dọn dẹp tệp MinIO mồ côi best-effort để tránh mất dữ liệu khi xóa DB thất bại
     if (incident.evidences && incident.evidences.length > 0) {
@@ -883,16 +1101,15 @@ export class IncidentService {
   ) {
     const incident = await this.getIncidentById(id, userContext);
 
-    if (userRole) {
-      if (!this.isManagerOrAdminRole(userRole)) {
-        const isAssigned = await this.repository.isUserAssignedToIncident(id, actorId);
-        if (!isAssigned) {
-          throw new AppError(
-            "Bạn không có quyền xử lý sự cố này (chỉ người được phân công hoặc quản lý mới có quyền)",
-            403,
-            ERROR_CODE.FORBIDDEN,
-          );
-        }
+    const effectiveRole = userRole || userContext?.role || ROLES.USER;
+    if (!this.isManagerOrAdminRole(effectiveRole)) {
+      const isAssigned = await this.repository.isUserAssignedToIncident(id, actorId);
+      if (!isAssigned) {
+        throw new AppError(
+          "Bạn không có quyền xử lý sự cố này (chỉ người được phân công hoặc quản lý mới có quyền)",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
       }
     }
 
@@ -926,16 +1143,15 @@ export class IncidentService {
   ) {
     const incident = await this.getIncidentById(id, userContext);
 
-    if (userRole) {
-      if (!this.isManagerOrAdminRole(userRole)) {
-        const isAssigned = await this.repository.isUserAssignedToIncident(id, actorId);
-        if (!isAssigned) {
-          throw new AppError(
-            "Bạn không có quyền đóng sự cố này (chỉ người được phân công hoặc quản lý mới có quyền)",
-            403,
-            ERROR_CODE.FORBIDDEN,
-          );
-        }
+    const effectiveRole = userRole || userContext?.role || ROLES.USER;
+    if (!this.isManagerOrAdminRole(effectiveRole)) {
+      const isAssigned = await this.repository.isUserAssignedToIncident(id, actorId);
+      if (!isAssigned) {
+        throw new AppError(
+          "Bạn không có quyền đóng sự cố này (chỉ người được phân công hoặc quản lý mới có quyền)",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
       }
     }
 
@@ -1100,6 +1316,7 @@ export class IncidentService {
       };
     }
 
+    let normalizedSharedEvidence = dto.sharedEvidence;
     if (dto.sharedEvidence?.storageKey) {
       if (!dto.sharedEvidence.storageKey.startsWith("evidences/")) {
         throw new AppError(
@@ -1123,6 +1340,26 @@ export class IncidentService {
           ERROR_CODE.FORBIDDEN,
         );
       }
+      if (typeof this.storage?.headObject === "function") {
+        const verified = await this.verifyStoredEvidenceObject(
+          dto.sharedEvidence.storageKey,
+          dto.sharedEvidence.metadata?.checksum,
+        );
+        const mergedMeta =
+          dto.sharedEvidence.metadata || verified.checksum
+            ? {
+                ...(dto.sharedEvidence.metadata ?? {}),
+                ...(dto.sharedEvidence.metadata?.checksum == null && verified.checksum
+                  ? { checksum: verified.checksum }
+                  : {}),
+              }
+            : undefined;
+        normalizedSharedEvidence = {
+          ...dto.sharedEvidence,
+          fileSize: verified.contentLength,
+          ...(mergedMeta ? { metadata: mergedMeta } : {}),
+        };
+      }
     }
 
     const effectiveRole = userRole || userContext?.role;
@@ -1140,7 +1377,7 @@ export class IncidentService {
       resolvedByRole: effectiveRole || "SAFETY_OFFICER",
       siteFilter,
       requiredActiveAssigneeId,
-      sharedEvidence: dto.sharedEvidence,
+      sharedEvidence: normalizedSharedEvidence,
     });
   }
 
@@ -1249,7 +1486,17 @@ export class IncidentService {
     id: string,
     userContext?: IncidentUserContext,
   ) {
-    const incident = await this.getRawIncidentById(id);
+    const incident =
+      typeof (this.repository as any).findIncidentNotificationContext === "function"
+        ? await (this.repository as any).findIncidentNotificationContext(id)
+        : await this.repository.findIncidentById(id);
+    if (!incident) {
+      throw new AppError(
+        "Không tìm thấy sự cố vi phạm",
+        404,
+        ERROR_CODE.INCIDENT_NOT_FOUND,
+      );
+    }
     this.assertIncidentSiteAccess(incident.siteId, userContext);
     const assignments = await this.repository.findAssignmentsByIncidentId(id);
     if (!Array.isArray(assignments) || assignments.length === 0) {
@@ -1271,7 +1518,17 @@ export class IncidentService {
     actorContext?: { email?: string; role?: string; fullName?: string },
     userContext?: IncidentUserContext,
   ) {
-    const incident = await this.getRawIncidentById(id);
+    const incident =
+      typeof (this.repository as any).findIncidentNotificationContext === "function"
+        ? await (this.repository as any).findIncidentNotificationContext(id)
+        : await this.repository.findIncidentById(id);
+    if (!incident) {
+      throw new AppError(
+        "Không tìm thấy sự cố vi phạm",
+        404,
+        ERROR_CODE.INCIDENT_NOT_FOUND,
+      );
+    }
     this.assertIncidentSiteAccess(incident.siteId, userContext);
 
     if (incident.status === INCIDENT_STATUS.CLOSED) {
@@ -1296,9 +1553,9 @@ export class IncidentService {
       actorContext,
     );
 
-    const assignedUserIds = Array.from(
+    const assignedUserIds: string[] = Array.from(
       new Set(
-        (incident.assignments || [])
+        ((incident.assignments || []) as any[])
           .filter(
             (a: any) =>
               typeof a?.assignedTo === "string" &&
@@ -1309,9 +1566,9 @@ export class IncidentService {
       ),
     );
 
-    const participantUserIds = Array.from(
+    const participantUserIds: string[] = Array.from(
       new Set(
-        (incident.comments || [])
+        ((incident.comments || []) as any[])
           .filter((c: any) => typeof c?.userId === "string" && isUuid(c.userId))
           .map((c: any) => c.userId as string),
       ),
@@ -1351,7 +1608,17 @@ export class IncidentService {
   }
 
   async getIncidentComments(id: string, userContext?: IncidentUserContext) {
-    const incident = await this.getRawIncidentById(id);
+    const incident =
+      typeof (this.repository as any).findIncidentNotificationContext === "function"
+        ? await (this.repository as any).findIncidentNotificationContext(id)
+        : await this.repository.findIncidentById(id);
+    if (!incident) {
+      throw new AppError(
+        "Không tìm thấy sự cố vi phạm",
+        404,
+        ERROR_CODE.INCIDENT_NOT_FOUND,
+      );
+    }
     this.assertIncidentSiteAccess(incident.siteId, userContext);
     const comments = await this.repository.findCommentsByIncidentId(id);
     if (!Array.isArray(comments) || comments.length === 0) {
@@ -1409,67 +1676,11 @@ export class IncidentService {
       }
     }
 
-    const headInfo = await this.storage.headObject(dto.storageKey);
-    if (!headInfo.exists) {
-      throw new AppError(
-        "Tệp bằng chứng chưa được tải lên hệ thống lưu trữ MinIO/S3",
-        400,
-        ERROR_CODE.FILE_NOT_FOUND,
-      );
-    }
-
-    if (!Number.isFinite(headInfo.contentLength) || headInfo.contentLength <= 0) {
-      throw new AppError(
-        "Tệp bằng chứng trên hệ thống lưu trữ rỗng (0 byte)",
-        400,
-        ERROR_CODE.VALIDATION_ERROR,
-      );
-    }
-
-    const MAX_PRESIGNED_EVIDENCE_BYTES = 500 * 1024 * 1024;
-    if (headInfo.contentLength > MAX_PRESIGNED_EVIDENCE_BYTES) {
-      throw new AppError(
-        "Kích thước tệp bằng chứng trên lưu trữ vượt quá giới hạn 500MB",
-        400,
-        ERROR_CODE.VALIDATION_ERROR,
-      );
-    }
-
-    if (headInfo.contentType && headInfo.contentType.trim().length > 0) {
-      const rawHeadMime = headInfo.contentType.split(";")[0].trim().toLowerCase();
-      const normalizedHeadMime =
-        rawHeadMime === "image/jpg" ? "image/jpeg" : rawHeadMime;
-      const isGenericBinary =
-        normalizedHeadMime === "application/octet-stream" ||
-        normalizedHeadMime === "binary/octet-stream";
-      if (
-        !isGenericBinary &&
-        !(ALLOWED_EVIDENCE_MIME_TYPES as readonly string[]).includes(
-          normalizedHeadMime,
-        )
-      ) {
-        throw new AppError(
-          `Định dạng tệp lưu trữ '${headInfo.contentType}' không được hỗ trợ cho bằng chứng số`,
-          400,
-          ERROR_CODE.VALIDATION_ERROR,
-        );
-      }
-    }
-
-    if (
-      headInfo.sha256Checksum &&
-      dto.metadata?.checksum &&
-      headInfo.sha256Checksum.toLowerCase() !==
-        dto.metadata.checksum.trim().toLowerCase()
-    ) {
-      throw new AppError(
-        "Checksum bằng chứng không khớp với dữ liệu trên Object Storage",
-        400,
-        ERROR_CODE.VALIDATION_ERROR,
-      );
-    }
-
-    const resolvedChecksum = dto.metadata?.checksum ?? headInfo.sha256Checksum;
+    const verified = await this.verifyStoredEvidenceObject(
+      dto.storageKey,
+      dto.metadata?.checksum,
+    );
+    const resolvedChecksum = dto.metadata?.checksum ?? verified.checksum;
     const mergedMetadata =
       dto.metadata || resolvedChecksum
         ? {
@@ -1480,7 +1691,7 @@ export class IncidentService {
 
     return this.repository.createEvidence({
       ...dto,
-      fileSize: headInfo.contentLength,
+      fileSize: verified.contentLength,
       ...(mergedMetadata ? { metadata: mergedMetadata } : {}),
       incidentId,
     });
@@ -2060,7 +2271,10 @@ export class IncidentService {
       );
     }
 
-    const buffer = await this.storage.getObjectBuffer(evidence.storageKey);
+    const buffer = await (this.storage.getObjectBuffer as any)(
+      evidence.storageKey,
+      MAX_INTERNAL_IMAGE_BYTES,
+    );
     if (!buffer || buffer.length === 0 || buffer.length > MAX_INTERNAL_IMAGE_BYTES) {
       throw new AppError(
         "Kích thước ảnh bằng chứng không hợp lệ hoặc vượt quá giới hạn 10MB",

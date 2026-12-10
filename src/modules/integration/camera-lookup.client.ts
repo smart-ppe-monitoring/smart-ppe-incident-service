@@ -85,10 +85,19 @@ export class CameraLookupClient {
       );
     }
 
-    const body = (await response.json()) as {
-      success?: boolean;
-      data?: Partial<CameraIdentity>;
-    };
+    let body: { success?: boolean; data?: Partial<CameraIdentity> };
+    try {
+      body = (await response.json()) as {
+        success?: boolean;
+        data?: Partial<CameraIdentity>;
+      };
+    } catch {
+      throw new AppError(
+        "Phản hồi từ Camera Service không đúng định dạng JSON hợp lệ",
+        502,
+        ERROR_CODE.SERVICE_UNAVAILABLE,
+      );
+    }
     const cam = body?.data;
     if (!cam?.id || !cam?.siteId) {
       throw new AppError(

@@ -14,6 +14,7 @@ import {
 import { aiVisionRouter } from "./modules/integration/ai-vision.route";
 import { defaultAiVisionConsumer } from "./modules/integration/ai-vision.consumer";
 import { defaultIncidentOutboxWorker } from "./modules/incident/outbox.worker";
+import { incidentRepository } from "./modules/incident/incident.repository";
 import { rateLimitMiddleware } from "./middlewares/rate-limit.middleware";
 import {
   requestIdMiddleware,
@@ -93,10 +94,12 @@ incidentApp.use(express.urlencoded({ extended: true, limit: "2mb" }));
 incidentApp.use(cookieParser());
 
 // 3. Health check endpoints cho Traefik Gateway & Monitoring
-const healthHandler = (_req: express.Request, res: express.Response) => {
-  res.status(200).json({
-    status: "ok",
+const healthHandler = async (_req: express.Request, res: express.Response) => {
+  const dbHealthy = await incidentRepository.checkDatabaseHealth();
+  res.status(dbHealthy ? 200 : 503).json({
+    status: dbHealthy ? "ok" : "degraded",
     service: "incident-service",
+    database: dbHealthy ? "up" : "down",
     timestamp: new Date().toISOString(),
     uptime: process.uptime(),
   });
@@ -142,13 +145,11 @@ incidentApp.use(
 
 incidentApp.use(
   "/api/v1/integration/ai-vision",
-  rateLimitMiddleware,
   requireGatewayOrigin,
   aiVisionRouter,
 );
 incidentApp.use(
   "/integration/ai-vision",
-  rateLimitMiddleware,
   requireGatewayOrigin,
   aiVisionRouter,
 );

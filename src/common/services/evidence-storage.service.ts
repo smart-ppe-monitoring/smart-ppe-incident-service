@@ -278,9 +278,9 @@ export class EvidenceStorageService {
   }
 
   /**
-   * Tải toàn bộ nội dung tệp từ Object Storage về bộ nhớ đệm Buffer
+   * Tải toàn bộ nội dung tệp từ Object Storage về bộ nhớ đệm Buffer (kèm giới hạn dung lượng đọc stream an toàn)
    */
-  async getObjectBuffer(storageKey: string): Promise<Buffer> {
+  async getObjectBuffer(storageKey: string, maxBytes?: number): Promise<Buffer> {
     try {
       const command = new GetObjectCommand({
         Bucket: this.bucketName,
@@ -296,13 +296,36 @@ export class EvidenceStorageService {
         );
       }
 
+      if (
+        maxBytes &&
+        typeof response.ContentLength === "number" &&
+        response.ContentLength > maxBytes
+      ) {
+        await (response.Body as any)?.destroy?.();
+        throw new AppError(
+          `Kích thước tệp vượt quá giới hạn tối đa ${Math.round(maxBytes / (1024 * 1024))}MB`,
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        );
+      }
+
       const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
       const stream = response.Body as AsyncIterable<Uint8Array>;
       for await (const chunk of stream) {
+        totalBytes += chunk.byteLength;
+        if (maxBytes && totalBytes > maxBytes) {
+          await (stream as any)?.destroy?.();
+          throw new AppError(
+            `Kích thước tệp vượt quá giới hạn tối đa ${Math.round(maxBytes / (1024 * 1024))}MB`,
+            400,
+            ERROR_CODE.VALIDATION_ERROR,
+          );
+        }
         chunks.push(chunk);
       }
 
-      return Buffer.concat(chunks);
+      return Buffer.concat(chunks, totalBytes);
     } catch (error: any) {
       if (error instanceof AppError) throw error;
       if (error.name === "NoSuchKey" || error.$metadata?.httpStatusCode === 404) {

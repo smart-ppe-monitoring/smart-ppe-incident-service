@@ -13,7 +13,7 @@ export function notFoundMiddleware(
   // LOW-01 Fix: Dùng req.path thay cho req.originalUrl để không để lộ query params nhạy cảm
   next(
     new AppError(
-      `Route ${req.method} ${req.path} not found`,
+      `Không tìm thấy tuyến đường ${req.method} ${req.path}`,
       404,
       ERROR_CODE.NOT_FOUND,
     ),
@@ -34,7 +34,7 @@ export function errorMiddleware(
     }));
     res.status(422).json({
       success: false,
-      message: "Validation failed",
+      message: "Dữ liệu không hợp lệ",
       code: ERROR_CODE.VALIDATION_ERROR,
       errors: formattedErrors,
     });
@@ -65,7 +65,7 @@ export function errorMiddleware(
   ) {
     res.status(400).json({
       success: false,
-      message: "Invalid JSON payload format",
+      message: "Định dạng dữ liệu JSON không hợp lệ",
       code: ERROR_CODE.VALIDATION_ERROR,
     });
     return;
@@ -75,7 +75,7 @@ export function errorMiddleware(
     const message =
       error.code === "LIMIT_FILE_SIZE"
         ? "Kích thước tệp tin vượt quá giới hạn tối đa cho phép"
-        : `Lỗi tải lên tệp tin: ${error.message}`;
+        : "Lỗi tải lên tệp tin không hợp lệ";
     res.status(400).json({
       success: false,
       message,
@@ -149,7 +149,7 @@ export function errorMiddleware(
 
   res.status(500).json({
     success: false,
-    message: "Internal server error",
+    message: "Lỗi hệ thống nội bộ",
     code: ERROR_CODE.INTERNAL_SERVER_ERROR,
   });
 }

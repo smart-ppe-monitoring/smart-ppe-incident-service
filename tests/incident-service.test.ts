@@ -389,10 +389,11 @@ describe("Task BE-06: PPE Incident Management Service Suite", () => {
         fakeIncidentId,
         { resolutionNote: "Đã xử phạt và lập biên bản đầy đủ" },
         fakeActorId,
+        ROLES.SAFETY_MANAGER,
       );
 
       assert.equal(result.status, INCIDENT_STATUS.RESOLVED);
-      assert.ok(passedResolvedAt instanceof Date);
+      assert.ok(passedResolvedAt instanceof Date, "passedResolvedAt should be Date");
     });
 
     it("should reject resolving an incident that is not CONFIRMED", async () => {
@@ -411,10 +412,11 @@ describe("Task BE-06: PPE Incident Management Service Suite", () => {
             fakeIncidentId,
             { resolutionNote: "Giải quyết sớm" },
             fakeActorId,
+            ROLES.SAFETY_MANAGER,
           );
         },
         (err: any) => {
-          assert.ok(err instanceof AppError);
+          assert.ok(err instanceof AppError, "should throw AppError");
           assert.equal(err.code, ERROR_CODE.INVALID_STATUS_TRANSITION);
           return true;
         },
@@ -438,6 +440,7 @@ describe("Task BE-06: PPE Incident Management Service Suite", () => {
         fakeIncidentId,
         { closeNote: "Hồ sơ hoàn tất" },
         fakeActorId,
+        ROLES.SAFETY_MANAGER,
       );
       assert.equal(result.status, INCIDENT_STATUS.CLOSED);
 
@@ -457,6 +460,7 @@ describe("Task BE-06: PPE Incident Management Service Suite", () => {
         fakeIncidentId,
         { closeNote: "Bác bỏ cảnh báo sai thành công" },
         fakeActorId,
+        ROLES.SAFETY_MANAGER,
       );
       assert.equal(result2.status, INCIDENT_STATUS.CLOSED);
     });

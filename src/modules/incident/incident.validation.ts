@@ -73,6 +73,26 @@ function makeDateBoundQuerySchema(bound: "start" | "end") {
 const startDateQuerySchema = makeDateBoundQuerySchema("start");
 const endDateQuerySchema = makeDateBoundQuerySchema("end");
 
+function hasValidDateRange(data: {
+  fromDate?: Date;
+  toDate?: Date;
+  startDate?: Date;
+  endDate?: Date;
+}): boolean {
+  if (data.fromDate && data.toDate && data.fromDate.getTime() > data.toDate.getTime()) {
+    return false;
+  }
+  if (data.startDate && data.endDate && data.startDate.getTime() > data.endDate.getTime()) {
+    return false;
+  }
+  return true;
+}
+
+const DATE_RANGE_ERROR_OPTIONS = {
+  message: "Ngày bắt đầu (fromDate/startDate) không được lớn hơn ngày kết thúc (toDate/endDate)",
+  path: ["fromDate"],
+};
+
 export const incidentIdParamSchema = z.object({
   id: uuidSchema,
 });
@@ -183,15 +203,23 @@ const evidenceFilterShape = {
   endDate: endDateQuerySchema,
 };
 
-export const evidenceSummaryQuerySchema = z.object(evidenceFilterShape);
+export const evidenceSummaryQuerySchema = z
+  .object(evidenceFilterShape)
+  .refine(hasValidDateRange, DATE_RANGE_ERROR_OPTIONS);
 
-export const evidenceQuerySchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
-  ...evidenceFilterShape,
-  sortBy: z.enum(["capturedAt", "createdAt", "fileSize"]).optional(),
-  sortOrder: z.enum(["asc", "desc"]).optional(),
-});
+export const evidenceQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1, "Trang phải >= 1").max(10000, "Trang tối đa 10000").default(1),
+    limit: z.coerce.number().int().min(1, "Giới hạn phải >= 1").max(100, "Tối đa 100 bản ghi mỗi trang").default(20),
+    ...evidenceFilterShape,
+    sortBy: z.enum(["capturedAt", "createdAt", "fileSize"], {
+      errorMap: () => ({ message: "Trường sắp xếp không hợp lệ (capturedAt | createdAt | fileSize)" }),
+    }).optional(),
+    sortOrder: z.enum(["asc", "desc"], {
+      errorMap: () => ({ message: "Thứ tự sắp xếp chỉ có thể là asc hoặc desc" }),
+    }).optional(),
+  })
+  .refine(hasValidDateRange, DATE_RANGE_ERROR_OPTIONS);
 
 export const evidenceAccessLogsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -326,83 +354,103 @@ export const updateIncidentSchema = z
     "Cần cung cấp ít nhất một trường để cập nhật",
   );
 
-export const incidentQuerySchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
-  search: z.string().trim().max(200).optional(),
-  siteId: uuidSchema.optional(),
-  cameraId: uuidSchema.optional(),
-  cameraIds: uuidListQuerySchema,
-  ids: incidentIdsListQuerySchema,
-  assignedTo: uuidSchema.optional(),
-  assignedToMe: booleanQuerySchema,
-  hasActiveAssignment: booleanQuerySchema,
-  batchId: uuidSchema.optional(),
-  includeAssignments: booleanQuerySchema,
-  includeAllAssignments: booleanQuerySchema,
-  violationType: z
-    .enum([
-      VIOLATION_TYPE.NO_HELMET,
-      VIOLATION_TYPE.NO_VEST,
-      VIOLATION_TYPE.RESTRICTED_AREA,
-      VIOLATION_TYPE.MULTI_VIOLATION,
-    ])
-    .optional(),
-  severity: z
-    .enum([
-      INCIDENT_SEVERITY.LOW,
-      INCIDENT_SEVERITY.MEDIUM,
-      INCIDENT_SEVERITY.HIGH,
-      INCIDENT_SEVERITY.CRITICAL,
-    ])
-    .optional(),
-  status: z
-    .enum([
-      INCIDENT_STATUS.PENDING_REVIEW,
-      INCIDENT_STATUS.CONFIRMED,
-      INCIDENT_STATUS.DISMISSED,
-      INCIDENT_STATUS.RESOLVED,
-      INCIDENT_STATUS.CLOSED,
-    ])
-    .optional(),
-  fromDate: startDateQuerySchema,
-  toDate: endDateQuerySchema,
-  startDate: startDateQuerySchema,
-  endDate: endDateQuerySchema,
-  sortBy: z.enum(["detectedAt", "createdAt", "severity", "status"]).optional(),
-  sortOrder: z.enum(["asc", "desc"]).optional(),
-});
+export const incidentQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1, "Trang phải >= 1").max(10000, "Trang tối đa 10000").default(1),
+    limit: z.coerce.number().int().min(1, "Giới hạn phải >= 1").max(100, "Tối đa 100 bản ghi mỗi trang").default(20),
+    search: z.string().trim().max(200, "Từ khóa tìm kiếm tối đa 200 ký tự").optional(),
+    siteId: uuidSchema.optional(),
+    cameraId: uuidSchema.optional(),
+    cameraIds: uuidListQuerySchema,
+    ids: incidentIdsListQuerySchema,
+    assignedTo: uuidSchema.optional(),
+    assignedToMe: booleanQuerySchema,
+    hasActiveAssignment: booleanQuerySchema,
+    batchId: uuidSchema.optional(),
+    includeAssignments: booleanQuerySchema,
+    includeAllAssignments: booleanQuerySchema,
+    violationType: z
+      .enum([
+        VIOLATION_TYPE.NO_HELMET,
+        VIOLATION_TYPE.NO_VEST,
+        VIOLATION_TYPE.RESTRICTED_AREA,
+        VIOLATION_TYPE.MULTI_VIOLATION,
+      ], {
+        errorMap: () => ({ message: "Loại vi phạm không hợp lệ" }),
+      })
+      .optional(),
+    severity: z
+      .enum([
+        INCIDENT_SEVERITY.LOW,
+        INCIDENT_SEVERITY.MEDIUM,
+        INCIDENT_SEVERITY.HIGH,
+        INCIDENT_SEVERITY.CRITICAL,
+      ], {
+        errorMap: () => ({ message: "Mức độ nghiêm trọng không hợp lệ" }),
+      })
+      .optional(),
+    status: z
+      .enum([
+        INCIDENT_STATUS.PENDING_REVIEW,
+        INCIDENT_STATUS.CONFIRMED,
+        INCIDENT_STATUS.DISMISSED,
+        INCIDENT_STATUS.RESOLVED,
+        INCIDENT_STATUS.CLOSED,
+      ], {
+        errorMap: () => ({ message: "Trạng thái sự cố không hợp lệ" }),
+      })
+      .optional(),
+    fromDate: startDateQuerySchema,
+    toDate: endDateQuerySchema,
+    startDate: startDateQuerySchema,
+    endDate: endDateQuerySchema,
+    sortBy: z.enum(["detectedAt", "createdAt", "severity", "status"], {
+      errorMap: () => ({ message: "Trường sắp xếp không hợp lệ (detectedAt | createdAt | severity | status)" }),
+    }).optional(),
+    sortOrder: z.enum(["asc", "desc"], {
+      errorMap: () => ({ message: "Thứ tự sắp xếp chỉ có thể là asc hoặc desc" }),
+    }).optional(),
+  })
+  .refine(hasValidDateRange, DATE_RANGE_ERROR_OPTIONS);
 
-export const incidentStatusCountsQuerySchema = z.object({
-  siteId: uuidSchema.optional(),
-  cameraId: uuidSchema.optional(),
-  cameraIds: uuidListQuerySchema,
-  fromDate: startDateQuerySchema,
-  toDate: endDateQuerySchema,
-  startDate: startDateQuerySchema,
-  endDate: endDateQuerySchema,
-});
+export const incidentStatusCountsQuerySchema = z
+  .object({
+    siteId: uuidSchema.optional(),
+    cameraId: uuidSchema.optional(),
+    cameraIds: uuidListQuerySchema,
+    fromDate: startDateQuerySchema,
+    toDate: endDateQuerySchema,
+    startDate: startDateQuerySchema,
+    endDate: endDateQuerySchema,
+  })
+  .refine(hasValidDateRange, DATE_RANGE_ERROR_OPTIONS);
 
-export const feedbackDatasetQuerySchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(50),
-  siteId: uuidSchema.optional(),
-  cameraId: uuidSchema.optional(),
-  cameraIds: uuidListQuerySchema,
-  violationType: z
-    .enum([
-      VIOLATION_TYPE.NO_HELMET,
-      VIOLATION_TYPE.NO_VEST,
-      VIOLATION_TYPE.RESTRICTED_AREA,
-      VIOLATION_TYPE.MULTI_VIOLATION,
-    ])
-    .optional(),
-  label: z.enum(["TRUE_VIOLATION", "FALSE_ALARM"]).optional(),
-  fromDate: startDateQuerySchema,
-  toDate: endDateQuerySchema,
-  startDate: startDateQuerySchema,
-  endDate: endDateQuerySchema,
-});
+export const feedbackDatasetQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1, "Trang phải >= 1").max(10000, "Trang tối đa 10000").default(1),
+    limit: z.coerce.number().int().min(1, "Giới hạn phải >= 1").max(100, "Tối đa 100 bản ghi mỗi trang").default(50),
+    siteId: uuidSchema.optional(),
+    cameraId: uuidSchema.optional(),
+    cameraIds: uuidListQuerySchema,
+    violationType: z
+      .enum([
+        VIOLATION_TYPE.NO_HELMET,
+        VIOLATION_TYPE.NO_VEST,
+        VIOLATION_TYPE.RESTRICTED_AREA,
+        VIOLATION_TYPE.MULTI_VIOLATION,
+      ], {
+        errorMap: () => ({ message: "Loại vi phạm không hợp lệ" }),
+      })
+      .optional(),
+    label: z.enum(["TRUE_VIOLATION", "FALSE_ALARM"], {
+      errorMap: () => ({ message: "Nhãn phản hồi chỉ có thể là TRUE_VIOLATION hoặc FALSE_ALARM" }),
+    }).optional(),
+    fromDate: startDateQuerySchema,
+    toDate: endDateQuerySchema,
+    startDate: startDateQuerySchema,
+    endDate: endDateQuerySchema,
+  })
+  .refine(hasValidDateRange, DATE_RANGE_ERROR_OPTIONS);
 
 // ── Lifecycle Schemas ────────────────────────────────────────────────────────
 export const batchReviewIncidentsSchema = z

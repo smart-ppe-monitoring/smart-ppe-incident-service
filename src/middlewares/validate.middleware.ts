@@ -25,7 +25,7 @@ export function validate(schema: ZodSchema, target: ValidateTarget = "body") {
       }));
       next(
         new AppError(
-          "Validation failed",
+          "Dữ liệu không hợp lệ",
           422,
           ERROR_CODE.VALIDATION_ERROR,
           formattedErrors,

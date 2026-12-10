@@ -37,7 +37,7 @@ export async function authMiddleware(
   const token = extractTokenFromRequest(req);
 
   if (!token) {
-    next(new AppError("Unauthorized", 401, ERROR_CODE.UNAUTHORIZED));
+    next(new AppError("Chưa xác thực người dùng", 401, ERROR_CODE.UNAUTHORIZED));
     return;
   }
 

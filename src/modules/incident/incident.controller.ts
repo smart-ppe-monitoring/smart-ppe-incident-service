@@ -604,9 +604,7 @@ export class IncidentController {
       const query = req.query as unknown as DownloadUrlQueryDto;
       const expiresIn = query.expiresInSeconds
         ? Number(query.expiresInSeconds)
-        : req.query.expiresIn
-          ? Number(req.query.expiresIn)
-          : 900;
+        : 900;
       const action = query.action || EVIDENCE_ACCESS_ACTION.VIEW;
       const result = await this.service.getEvidenceDownloadUrl(
         id,

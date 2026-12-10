@@ -285,6 +285,7 @@ export interface IncidentEvidenceItemDto {
   fileSize: number;
   capturedAt: Date;
   createdAt: Date;
+  presignedUrl?: string;
   metadata?: CreateEvidenceMetadataDto | null;
   incident?: IncidentSummaryRefDto;
 }
