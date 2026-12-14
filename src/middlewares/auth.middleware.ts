@@ -5,6 +5,7 @@ import { AppError } from "../common/errors/app-error";
 import { ERROR_CODE } from "../common/errors/error-code";
 import { JWT_PURPOSE, JWT_ALGORITHM } from "../common/constants/jwt.constant";
 import { defaultJwksResolver } from "../common/helpers/jwks.helper";
+import { isTokenRevoked } from "../common/helpers/token-revocation.helper";
 
 export function extractTokenFromRequest(req: Request): string | undefined {
   let token = req.cookies?.accessToken;
@@ -134,6 +135,25 @@ export async function authMiddleware(
           "Bạn bắt buộc phải đổi mật khẩu trước khi thực hiện các thao tác khác trên hệ thống",
           403,
           ERROR_CODE.FORBIDDEN,
+        ),
+      );
+      return;
+    }
+
+    // Immediate Redis revocation check (fail-open if Redis unavailable)
+    const resolvedUserId = (payload.id || payload.sub) as string | undefined;
+    if (
+      await isTokenRevoked({
+        userId: resolvedUserId,
+        roleId: payload.roleId as string | undefined,
+        iat: payload.iat as number | undefined,
+      })
+    ) {
+      next(
+        new AppError(
+          "Phiên đăng nhập hoặc quyền hạn đã bị thu hồi",
+          401,
+          ERROR_CODE.TOKEN_REVOKED,
         ),
       );
       return;

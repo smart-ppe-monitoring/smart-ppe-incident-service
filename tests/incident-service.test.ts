@@ -726,7 +726,7 @@ describe("Task BE-06: PPE Incident Management Service Suite", () => {
         }
       });
 
-      it("should accept valid token with purpose ACCESS", () => {
+      it("should accept valid token with purpose ACCESS", async () => {
         mock.method(jwt, "decode", () => ({
           header: { alg: "RS256" },
           payload: {},
@@ -744,7 +744,7 @@ describe("Task BE-06: PPE Incident Management Service Suite", () => {
             headers: { authorization: "Bearer dummy-access-token" },
           };
           let error: any = null;
-          authMiddleware(req, {} as any, (err?: any) => {
+          await authMiddleware(req, {} as any, (err?: any) => {
             error = err;
           });
 
@@ -1159,7 +1159,7 @@ describe("Task BE-06: PPE Incident Management Service Suite", () => {
         assert.ok(capturedError.message.includes("đổi mật khẩu"));
       });
 
-      it("should permit access when token contains mustChangePassword: false", () => {
+      it("should permit access when token contains mustChangePassword: false", async () => {
         mock.method(jwt, "decode", () => ({
           header: { alg: "RS256" },
           payload: {},
@@ -1177,7 +1177,7 @@ describe("Task BE-06: PPE Incident Management Service Suite", () => {
           headers: { authorization: "Bearer valid-normal-token" },
         };
 
-        authMiddleware(req, {} as any, (err?: any) => {
+        await authMiddleware(req, {} as any, (err?: any) => {
           capturedError = err;
         });
 
