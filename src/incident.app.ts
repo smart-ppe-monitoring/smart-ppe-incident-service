@@ -94,8 +94,23 @@ incidentApp.use(express.urlencoded({ extended: true, limit: "2mb" }));
 incidentApp.use(cookieParser());
 
 // 3. Health check endpoints cho Traefik Gateway & Monitoring
+const HEALTH_CACHE_TTL_MS = 5000;
+let cachedHealth: { dbHealthy: boolean; expiresAt: number } | null = null;
+
 const healthHandler = async (_req: express.Request, res: express.Response) => {
-  const dbHealthy = await incidentRepository.checkDatabaseHealth();
+  const now = Date.now();
+  let dbHealthy: boolean;
+  if (
+    envConfig.nodeEnv !== "test" &&
+    cachedHealth &&
+    now < cachedHealth.expiresAt
+  ) {
+    dbHealthy = cachedHealth.dbHealthy;
+  } else {
+    dbHealthy = await incidentRepository.checkDatabaseHealth();
+    cachedHealth = { dbHealthy, expiresAt: now + HEALTH_CACHE_TTL_MS };
+  }
+
   res.status(dbHealthy ? 200 : 503).json({
     status: dbHealthy ? "ok" : "degraded",
     service: "incident-service",
@@ -106,6 +121,9 @@ const healthHandler = async (_req: express.Request, res: express.Response) => {
 };
 
 incidentApp.get("/health", healthHandler);
+incidentApp.get("/health/live", (_req, res) =>
+  res.status(200).json({ status: "ok", service: "incident-service" }),
+);
 incidentApp.get("/api/v1/incidents/health", healthHandler);
 incidentApp.get("/incidents/health", healthHandler);
 

@@ -13,6 +13,7 @@ import incidentApp, {
   defaultIncidentOutboxWorker,
 } from "./incident.app";
 import { envConfig } from "./config/env.config";
+import { closeSharedRateLimitRedisClient } from "./middlewares/rate-limit.middleware";
 import { incidentPrisma } from "./database/incident.client";
 
 const PORT = envConfig.incident.port || 8893;
@@ -72,9 +73,10 @@ export async function handleIncidentShutdown(signal: string): Promise<void> {
       });
     });
 
-    // 3. Stop Kafka consumer, OutboxWorker & disconnect database client
+    // 3. Stop Kafka consumer, OutboxWorker & disconnect Redis/database clients
     await defaultAiVisionConsumer.stop().catch(() => {});
     await defaultIncidentOutboxWorker.stop().catch(() => {});
+    await closeSharedRateLimitRedisClient().catch(() => {});
     await incidentPrisma.$disconnect().catch((err: unknown) => {
       console.warn(
         "[Incident Service] Error disconnecting incidentPrisma:",
@@ -85,7 +87,13 @@ export async function handleIncidentShutdown(signal: string): Promise<void> {
 
     clearTimeout(forceExitTimer);
     console.log("[Incident Service] Graceful shutdown completed.");
-    process.exit(0);
+    if (process.env.NODE_ENV !== "test") {
+      process.exit(
+        signal === "unhandledRejection" || signal === "uncaughtException"
+          ? 1
+          : 0,
+      );
+    }
   } catch (error) {
     console.error("[Incident Service] Error during graceful shutdown:", error);
     clearTimeout(forceExitTimer);
@@ -95,3 +103,13 @@ export async function handleIncidentShutdown(signal: string): Promise<void> {
 
 process.on("SIGTERM", () => void handleIncidentShutdown("SIGTERM"));
 process.on("SIGINT", () => void handleIncidentShutdown("SIGINT"));
+
+process.on("unhandledRejection", (reason: unknown) => {
+  console.error("[Incident Service] Unhandled Promise Rejection:", reason);
+  void handleIncidentShutdown("unhandledRejection");
+});
+
+process.on("uncaughtException", (error: Error) => {
+  console.error("[Incident Service] Uncaught Exception:", error);
+  void handleIncidentShutdown("uncaughtException");
+});

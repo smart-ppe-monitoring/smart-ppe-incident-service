@@ -47,6 +47,22 @@ export function getSharedRateLimitRedisClient(): IORedis | null {
   return isRedisConnected ? sharedRedisClient : null;
 }
 
+export async function closeSharedRateLimitRedisClient(): Promise<void> {
+  if (!sharedRedisClient) return;
+  const client = sharedRedisClient;
+  sharedRedisClient = null;
+  isRedisConnected = false;
+  try {
+    if (typeof client.quit === "function") {
+      await client.quit();
+    } else if (typeof client.disconnect === "function") {
+      client.disconnect();
+    }
+  } catch {
+    // Ignore close errors during shutdown
+  }
+}
+
 /**
  * Factory tạo Rate Limiter Middleware hỗ trợ Redis phân tán (cho cluster/multi-pod)
  * và tự động fallback về in-memory sliding-window nếu Redis chưa sẵn sàng.

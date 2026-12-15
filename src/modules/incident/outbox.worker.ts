@@ -55,6 +55,76 @@ export class PrismaOutboxRepository implements OutboxRepositoryPort {
     batchSize: number,
     maxAttempts: number,
   ): Promise<OutboxEventRecord[]> {
+    if (typeof this.db.$queryRaw === "function") {
+      type RawOutboxRow = {
+        id: string;
+        event_type: string;
+        payload: unknown;
+        aggregate_id: string | null;
+        status: string;
+        attempts: number;
+        last_error: string | null;
+        published_at: Date | null;
+        created_at: Date;
+      };
+      const rows = (await this.db.$queryRaw<RawOutboxRow[]>`
+        UPDATE outbox_events
+        SET
+          status = CASE
+            WHEN status = 'PROCESSING' AND attempts + 1 >= ${maxAttempts} THEN 'FAILED'
+            ELSE 'PROCESSING'
+          END,
+          attempts = CASE
+            WHEN status = 'PROCESSING' THEN attempts + 1
+            ELSE attempts
+          END,
+          last_error = CASE
+            WHEN status = 'PROCESSING' THEN COALESCE(last_error, 'Reclaimed after stale PROCESSING timeout')
+            ELSE last_error
+          END,
+          updated_at = NOW()
+        WHERE id IN (
+          SELECT id FROM outbox_events
+          WHERE (
+            status = 'PENDING'
+            OR (status = 'PROCESSING' AND updated_at < NOW() - INTERVAL '5 minutes')
+          )
+          AND attempts < ${maxAttempts}
+          AND (
+            attempts = 0
+            OR updated_at <= NOW() - (LEAST(300000, 5000 * POWER(2, GREATEST(attempts - 1, 0))) * INTERVAL '1 millisecond')
+          )
+          ORDER BY created_at ASC
+          LIMIT ${batchSize}
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING
+          id,
+          event_type,
+          payload,
+          aggregate_id,
+          status,
+          attempts,
+          last_error,
+          published_at,
+          created_at;
+      `) as RawOutboxRow[];
+
+      return rows
+        .filter((r) => r.status === "PROCESSING")
+        .map((r) => ({
+          id: r.id,
+          eventType: r.event_type,
+          payload: r.payload,
+          aggregateId: r.aggregate_id,
+          status: r.status,
+          attempts: r.attempts,
+          lastError: r.last_error,
+          publishedAt: r.published_at,
+          createdAt: r.created_at,
+        }));
+    }
+
     const events: OutboxEventRecord[] = await this.db.outboxEvent.findMany({
       where: {
         status: "PENDING",
