@@ -93,6 +93,7 @@ describe("GRP-P1-01..04: Incident hardening regression suite", () => {
     });
     const origPub = jwtConfig.publicKey;
     const origSecret = envConfig.gateway.internalSecret;
+    const origInternalToken = envConfig.internalService.token;
     const origMaint = process.env.MAINTENANCE_MODE;
     const server = incidentApp.listen(0);
     const { port } = server.address() as AddressInfo;
@@ -101,6 +102,7 @@ describe("GRP-P1-01..04: Incident hardening regression suite", () => {
     try {
       (jwtConfig as any).publicKey = publicKey;
       (envConfig.gateway as any).internalSecret = "";
+      (envConfig.internalService as any).token = "ci_test_internal_service_token_min_32_chars_01";
       process.env.MAINTENANCE_MODE = "true";
 
       const unauth = await fetch(`${baseUrl}/api/v1/incidents/batch-close`, {
@@ -160,6 +162,7 @@ describe("GRP-P1-01..04: Incident hardening regression suite", () => {
       process.env.MAINTENANCE_MODE = origMaint;
       (jwtConfig as any).publicKey = origPub;
       (envConfig.gateway as any).internalSecret = origSecret;
+      (envConfig.internalService as any).token = origInternalToken;
       await new Promise((resolve) => server.close(() => resolve(undefined)));
     }
   });

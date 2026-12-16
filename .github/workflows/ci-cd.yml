@@ -22,6 +22,7 @@ jobs:
     env:
       NODE_ENV: test
       REDIS_ENABLED: "false"
+      INTERNAL_SERVICE_TOKEN: "ci_test_internal_service_token_min_32_chars_01"
     steps:
       - uses: actions/checkout@v4
         with:
