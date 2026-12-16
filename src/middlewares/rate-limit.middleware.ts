@@ -34,8 +34,14 @@ export function getSharedRateLimitRedisClient(): IORedis | null {
       retryStrategy: (times) => Math.min(times * 500, 10_000),
     });
 
-    sharedRedisClient.on("connect", () => {
+    sharedRedisClient.on("ready", () => {
       isRedisConnected = true;
+    });
+    sharedRedisClient.on("close", () => {
+      isRedisConnected = false;
+    });
+    sharedRedisClient.on("end", () => {
+      isRedisConnected = false;
     });
     sharedRedisClient.on("error", () => {
       isRedisConnected = false;
@@ -75,7 +81,7 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
     options.message ?? "Too many requests, please try again later";
   const requestCounts = new Map<string, { count: number; resetAt: number }>();
 
-  const MAX_IN_MEMORY_KEYS = 10_000;
+  const MAX_IN_MEMORY_KEYS = 50_000;
   const setInMemoryRecord = (
     k: string,
     val: { count: number; resetAt: number },
@@ -109,7 +115,9 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
     next: NextFunction,
   ): void | Promise<void> => {
     const clientIp = req.ip || req.socket.remoteAddress || "unknown";
-    const routePrefix = req.baseUrl || req.path || "";
+    const rawPrefix = req.baseUrl || req.path || "";
+    const routePrefix =
+      rawPrefix.replace(/^\/api\/v\d+/, "").replace(/\/+$/, "") || "/";
     const key = options.keyGenerator
       ? options.keyGenerator(req)
       : `${clientIp}:${routePrefix}`;
@@ -265,4 +273,13 @@ export const authRateLimitMiddleware = createRateLimiter({
   windowMs: envConfig.rateLimit.authWindowMs,
   maxRequests: envConfig.rateLimit.authMaxRequests,
   message: "Quá nhiều lần thử xác thực, vui lòng thử lại sau",
+});
+
+/**
+ * Rate Limiter dành riêng cho internal M2M & AI Vision endpoints
+ */
+export const internalRateLimitMiddleware = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 1200,
+  message: "Internal service rate limit exceeded",
 });

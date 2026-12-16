@@ -222,7 +222,7 @@ export const evidenceQuerySchema = z
   .refine(hasValidDateRange, DATE_RANGE_ERROR_OPTIONS);
 
 export const evidenceAccessLogsQuerySchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
+  page: z.coerce.number().int().min(1).max(10000).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   action: z
     .enum([

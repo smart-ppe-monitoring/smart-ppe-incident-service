@@ -269,22 +269,42 @@ export const envSchema = z
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
-      if (
-        typeof env.INTERNAL_SERVICE_TOKEN === "string" &&
-        env.INTERNAL_SERVICE_TOKEN.trim().length > 0
-      ) {
-        const trimmed = env.INTERNAL_SERVICE_TOKEN.trim();
-        return (
-          trimmed.length >= 32 &&
-          !trimmed.toLowerCase().includes("change_me")
-        );
-      }
-      return true;
+      return env.JWT_ALGORITHM === "RS256";
+    },
+    {
+      message:
+        "JWT_ALGORITHM bắt buộc phải là RS256 trong môi trường production cho dịch vụ vệ tinh",
+      path: ["JWT_ALGORITHM"],
+    },
+  )
+  .refine(
+    (env) => {
+      if (env.NODE_ENV !== "production") return true;
+      const trimmed =
+        typeof env.INTERNAL_SERVICE_TOKEN === "string"
+          ? env.INTERNAL_SERVICE_TOKEN.trim()
+          : "";
+      return (
+        trimmed.length >= 32 &&
+        !trimmed.toLowerCase().includes("change_me")
+      );
     },
     {
       message:
         "INTERNAL_SERVICE_TOKEN phải có độ dài tối thiểu 32 ký tự và không dùng giá trị mẫu trong môi trường production",
       path: ["INTERNAL_SERVICE_TOKEN"],
+    },
+  )
+  .refine(
+    (env) => {
+      if (env.NODE_ENV !== "production") return true;
+      const dbUrl = (env.INCIDENT_DATABASE_URL || "").toLowerCase();
+      return !dbUrl.includes("localhost") && !dbUrl.includes("127.0.0.1");
+    },
+    {
+      message:
+        "INCIDENT_DATABASE_URL không được trỏ tới localhost/127.0.0.1 trong môi trường production",
+      path: ["INCIDENT_DATABASE_URL"],
     },
   );
 

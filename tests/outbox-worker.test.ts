@@ -19,6 +19,7 @@ describe("GRP-P0-01 & GRP-P0-04: Incident production env, OutboxWorker & canonic
       CORS_ALLOWED_ORIGINS: "https://fe-ppe.vercel.app",
       AUTH_JWKS_URL: "http://identity-service:9999/.well-known/jwks.json",
       GATEWAY_INTERNAL_SECRET: "g".repeat(32),
+      INTERNAL_SERVICE_TOKEN: "i".repeat(32),
     });
 
     assert.equal(parsed.success, true);

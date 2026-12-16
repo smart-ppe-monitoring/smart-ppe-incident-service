@@ -14,6 +14,11 @@ let _incidentPrisma: IncidentPrismaClient | null = null;
 export function getIncidentPrisma(): IncidentPrismaClient {
   if (!_incidentPrisma) {
     _incidentPrisma = new IncidentPrismaClient({
+      datasources: {
+        db: {
+          url: envConfig.database.url,
+        },
+      },
       log:
         envConfig.nodeEnv === "development"
           ? ["query", "error", "warn"]

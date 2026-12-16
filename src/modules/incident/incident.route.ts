@@ -37,6 +37,31 @@ import {
   downloadUrlQuerySchema,
 } from "./evidence-storage.validation";
 
+// ── Internal M2M Incident Routes (/api/v1/incidents/internal) ────────────────
+export const incidentInternalRouter = Router();
+
+incidentInternalRouter.get(
+  "/analytics-summary",
+  requireInternalServiceToken,
+  validate(incidentStatusCountsQuerySchema, "query"),
+  incidentController.getAnalyticsSummary,
+);
+
+incidentInternalRouter.get(
+  "/evidences/:id/content",
+  requireInternalServiceToken,
+  validate(evidenceIdParamSchema, "params"),
+  validate(internalEvidenceContentQuerySchema, "query"),
+  incidentController.getInternalEvidenceContent,
+);
+
+incidentInternalRouter.get(
+  "/:id",
+  requireInternalServiceToken,
+  validate(incidentIdParamSchema, "params"),
+  incidentController.findIncidentById,
+);
+
 // ── Incident Routes (/api/v1/incidents) ──────────────────────────────────────
 export const incidentRouter = Router();
 

@@ -20,6 +20,10 @@ export const KAFKA_TOPICS = {
   // Sự kiện xử lý và đóng sự cố vi phạm
   PPE_INCIDENT_RESOLVED: "ppe.incident.resolved",
 
+  // Sự kiện đồng bộ xóa công trường / khu vực
+  PPE_SITE_DELETED: "ppe.site.deleted",
+  PPE_ZONE_DELETED: "ppe.zone.deleted",
+
   // Dead Letter Queue cho các tin nhắn lỗi / poison pills
   PPE_DEAD_LETTER_QUEUE: "ppe.dead-letter-queue",
 } as const;
@@ -64,6 +68,7 @@ export type PPEDetectionClass =
 
 export const KAFKA_CONSUMER_GROUPS = {
   INCIDENT_SERVICE: "ppe-incident-consumer-group",
+  CAMERA_SERVICE: "ppe-camera-consumer-group",
   NOTIFICATION_SERVICE: "ppe-notification-consumer-group",
   REPORTING_SERVICE: "ppe-reporting-consumer-group",
   AUDIT_LOGGER: "ppe-audit-consumer-group",

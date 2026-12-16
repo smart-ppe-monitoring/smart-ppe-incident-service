@@ -143,7 +143,7 @@ export interface IncidentUserContext {
   id?: string;
   email?: string;
   role?: string;
-  siteId?: string;
+  siteId?: string | null;
   siteIds?: string[];
 }
 

@@ -225,7 +225,9 @@ export class EvidenceStorageService {
       },
     });
 
-    await this.client.send(command);
+    await this.client.send(command, {
+      abortSignal: AbortSignal.timeout(15_000),
+    });
 
     return {
       storageKey,
@@ -243,7 +245,9 @@ export class EvidenceStorageService {
         Bucket: this.bucketName,
         Key: storageKey,
       });
-      const response = await this.client.send(command);
+      const response = await this.client.send(command, {
+        abortSignal: AbortSignal.timeout(15_000),
+      });
       return {
         exists: true,
         contentLength:
@@ -287,7 +291,9 @@ export class EvidenceStorageService {
         Key: storageKey,
       });
 
-      const response = await this.client.send(command);
+      const response = await this.client.send(command, {
+        abortSignal: AbortSignal.timeout(15_000),
+      });
       if (!response.Body) {
         throw new AppError(
           "Tệp trên kho lưu trữ không có nội dung",
@@ -353,7 +359,9 @@ export class EvidenceStorageService {
         Key: storageKey,
       });
 
-      const response = await this.client.send(command);
+      const response = await this.client.send(command, {
+        abortSignal: AbortSignal.timeout(15_000),
+      });
       if (!response.Body) {
         throw new AppError(
           "Tệp trên kho lưu trữ không có nội dung",
@@ -428,7 +436,9 @@ export class EvidenceStorageService {
         Bucket: this.bucketName,
         Key: storageKey,
       });
-      await this.client.send(command);
+      await this.client.send(command, {
+      abortSignal: AbortSignal.timeout(15_000),
+    });
     } catch (error: any) {
       console.warn(
         `[EvidenceStorageService] Cảnh báo: Không thể xóa đối tượng ${storageKey} trên Object Storage:`,

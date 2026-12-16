@@ -250,7 +250,7 @@ export class KafkaOutboxPublisher implements OutboxPublisher {
         messages: [{ key, value, headers }],
       });
     } catch (err) {
-      this.connected = false;
+      await this.disconnect().catch(() => {});
       throw err;
     }
   }

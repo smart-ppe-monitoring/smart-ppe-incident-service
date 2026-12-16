@@ -9,13 +9,17 @@ import {
 } from "./middlewares/error.middleware";
 import {
   incidentRouter,
+  incidentInternalRouter,
   evidenceRouter,
 } from "./modules/incident/incident.route";
 import { aiVisionRouter } from "./modules/integration/ai-vision.route";
 import { defaultAiVisionConsumer } from "./modules/integration/ai-vision.consumer";
 import { defaultIncidentOutboxWorker } from "./modules/incident/outbox.worker";
 import { incidentRepository } from "./modules/incident/incident.repository";
-import { rateLimitMiddleware } from "./middlewares/rate-limit.middleware";
+import {
+  rateLimitMiddleware,
+  internalRateLimitMiddleware,
+} from "./middlewares/rate-limit.middleware";
 import {
   requestIdMiddleware,
   requireGatewayOrigin,
@@ -96,6 +100,7 @@ incidentApp.use(cookieParser());
 // 3. Health check endpoints cho Traefik Gateway & Monitoring
 const HEALTH_CACHE_TTL_MS = 5000;
 let cachedHealth: { dbHealthy: boolean; expiresAt: number } | null = null;
+let inFlightHealthCheck: Promise<boolean> | null = null;
 
 const healthHandler = async (_req: express.Request, res: express.Response) => {
   const now = Date.now();
@@ -107,7 +112,15 @@ const healthHandler = async (_req: express.Request, res: express.Response) => {
   ) {
     dbHealthy = cachedHealth.dbHealthy;
   } else {
-    dbHealthy = await incidentRepository.checkDatabaseHealth();
+    if (!inFlightHealthCheck) {
+      inFlightHealthCheck = incidentRepository
+        .checkDatabaseHealth()
+        .catch(() => false)
+        .finally(() => {
+          inFlightHealthCheck = null;
+        });
+    }
+    dbHealthy = await inFlightHealthCheck;
     cachedHealth = { dbHealthy, expiresAt: now + HEALTH_CACHE_TTL_MS };
   }
 
@@ -115,6 +128,9 @@ const healthHandler = async (_req: express.Request, res: express.Response) => {
     status: dbHealthy ? "ok" : "degraded",
     service: "incident-service",
     database: dbHealthy ? "up" : "down",
+    checks: {
+      database: dbHealthy ? "up" : "down",
+    },
     timestamp: new Date().toISOString(),
     uptime: process.uptime(),
   });
@@ -134,41 +150,55 @@ if (envConfig.nodeEnv !== "production") {
 }
 
 // 4. Mount Incident & Evidence Routes
+// Internal M2M routes bypass requireGatewayOrigin (fail-closed via requireInternalServiceToken + Traefik block)
+incidentApp.use(
+  "/api/v1/incidents/internal",
+  internalRateLimitMiddleware,
+  incidentInternalRouter,
+);
+incidentApp.use(
+  "/incidents/internal",
+  internalRateLimitMiddleware,
+  incidentInternalRouter,
+);
+
 // Hỗ trợ dual-mount cả prefix /api/v1/... và /... khi qua Gateway hoặc gọi trực tiếp
 incidentApp.use(
   "/api/v1/incidents",
-  rateLimitMiddleware,
   requireGatewayOrigin,
+  rateLimitMiddleware,
   incidentRouter,
 );
 incidentApp.use(
   "/incidents",
-  rateLimitMiddleware,
   requireGatewayOrigin,
+  rateLimitMiddleware,
   incidentRouter,
 );
 
 incidentApp.use(
   "/api/v1/evidences",
-  rateLimitMiddleware,
   requireGatewayOrigin,
+  rateLimitMiddleware,
   evidenceRouter,
 );
 incidentApp.use(
   "/evidences",
-  rateLimitMiddleware,
   requireGatewayOrigin,
+  rateLimitMiddleware,
   evidenceRouter,
 );
 
 incidentApp.use(
   "/api/v1/integration/ai-vision",
   requireGatewayOrigin,
+  internalRateLimitMiddleware,
   aiVisionRouter,
 );
 incidentApp.use(
   "/integration/ai-vision",
   requireGatewayOrigin,
+  internalRateLimitMiddleware,
   aiVisionRouter,
 );
 

@@ -2,14 +2,17 @@ declare global {
   namespace Express {
     interface Request {
       id?: string;
-      user: {
+      traceId?: string;
+      correlationId?: string;
+      user?: {
         id: string;
         email: string;
         role: string;
         roleId?: string;
-        permissions?: string[];
-        siteId?: string;
+        siteId?: string | null;
         siteIds?: string[];
+        mustChangePassword?: boolean;
+        permissions?: string[];
       };
       apiKey?: {
         id: string;
