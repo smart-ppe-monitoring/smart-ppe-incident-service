@@ -9,18 +9,22 @@ datasource db {
 }
 
 model Incident {
-  id            String    @id @default(dbgenerated("uuid_generate_v7()")) @db.Uuid
-  siteId        String    @map("site_id") @db.Uuid
-  cameraId      String    @map("camera_id") @db.Uuid
+  id             String    @id @default(dbgenerated("uuid_generate_v7()")) @db.Uuid
+  siteId         String    @map("site_id") @db.Uuid
+  zoneId         String?   @map("zone_id") @db.Uuid
+  cameraId       String    @map("camera_id") @db.Uuid
   violationId   String?   @unique @map("violation_id") @db.Uuid
-  violationType String    @map("violation_type") @db.VarChar(50)
-  severity      String    @default("HIGH") @db.VarChar(30)
-  status        String    @default("PENDING_REVIEW") @db.VarChar(30)
-  detectedAt    DateTime  @map("detected_at")
-  resolvedAt    DateTime? @map("resolved_at")
-  description   String?   @db.Text
-  createdAt     DateTime  @default(now()) @map("created_at")
-  updatedAt     DateTime  @updatedAt @map("updated_at")
+  violationType  String    @map("violation_type") @db.VarChar(64)
+  ruleCategory   String?   @map("rule_category") @db.VarChar(30)
+  violationCodes Json?     @map("violation_codes")
+  modelVersionId String?   @map("model_version_id") @db.Uuid
+  severity       String    @default("HIGH") @db.VarChar(30)
+  status         String    @default("PENDING_REVIEW") @db.VarChar(30)
+  detectedAt     DateTime  @map("detected_at")
+  resolvedAt     DateTime? @map("resolved_at")
+  description    String?   @db.Text
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
 
   evidences     Evidence[]
   assignments   IncidentAssignment[]
@@ -28,6 +32,8 @@ model Incident {
   comments      IncidentComment[]
 
   @@index([siteId, status, detectedAt])
+  @@index([siteId, ruleCategory, detectedAt])
+  @@index([siteId, violationType, detectedAt])
   @@index([cameraId, detectedAt])
   @@index([status])
   @@map("incidents")

@@ -1,12 +1,14 @@
 import {
   IncidentStatus,
-  ViolationType,
   IncidentSeverity,
   EvidenceType,
   AssignmentStatus,
   EvidenceAccessAction,
   EvidenceLifecycleFilter,
 } from "../../common/constants/incident.constant";
+import { RuleCategory } from "../../common/constants/rule-catalog.constant";
+
+export type ViolationType = string;
 import {
   PaginationMeta,
   PaginatedResult,
@@ -122,9 +124,13 @@ export interface BatchDeleteEvidencesResultDto {
 // ── Incident DTOs ────────────────────────────────────────────────────────────
 export interface CreateIncidentDto {
   siteId: string;
+  zoneId?: string | null;
   cameraId: string;
   violationId?: string | null;
   violationType: ViolationType;
+  ruleCategory?: RuleCategory | string | null;
+  violationCodes?: string[] | null;
+  modelVersionId?: string | null;
   severity?: IncidentSeverity;
   status?: IncidentStatus;
   detectedAt: string | Date;
@@ -135,6 +141,8 @@ export interface CreateIncidentDto {
 
 export interface UpdateIncidentDto {
   violationType?: ViolationType;
+  ruleCategory?: RuleCategory | string | null;
+  violationCodes?: string[] | null;
   severity?: IncidentSeverity;
   description?: string | null;
 }
@@ -162,6 +170,7 @@ export interface IncidentQueryDto {
   includeAssignments?: boolean;
   includeAllAssignments?: boolean;
   violationType?: ViolationType;
+  ruleCategory?: RuleCategory | string;
   severity?: IncidentSeverity;
   status?: IncidentStatus;
   fromDate?: string | Date;
@@ -329,9 +338,13 @@ export interface IncidentStatusHistoryItemDto {
 export interface IncidentItemDto {
   id: string;
   siteId: string;
+  zoneId?: string | null;
   cameraId: string;
   violationId?: string | null;
   violationType: ViolationType;
+  ruleCategory?: RuleCategory | string | null;
+  violationCodes?: string[] | null;
+  modelVersionId?: string | null;
   severity: IncidentSeverity;
   status: IncidentStatus;
   confidence?: number | null;

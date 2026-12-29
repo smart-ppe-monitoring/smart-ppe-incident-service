@@ -115,7 +115,7 @@ describe("GRP-P2-02 Incident Service Hardening", () => {
     assert.deepStrictEqual(abortedCalls, ["db.delete.fail"]);
   });
 
-  it("mapViolationType throws 422 on unknown AI violation type instead of misclassifying as NO_HELMET", async () => {
+  it("rejects malformed AI violation code with 422 instead of misclassifying as NO_HELMET", async () => {
     const aiSvc = new AiVisionIntegrationService(
       {} as any,
       {
@@ -139,7 +139,7 @@ describe("GRP-P2-02 Incident Service Hardening", () => {
           detections: [],
           violations: [
             {
-              violationType: "NO_HARNESS",
+              violationType: "INVALID CODE!!",
               severity: "HIGH",
               confidence: 0.9,
             },

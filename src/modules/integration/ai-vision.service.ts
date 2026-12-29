@@ -8,12 +8,19 @@ import { SYSTEM_ACTOR_UUID } from "../incident/incident.repository";
 import { CreateIncidentDto } from "../incident/incident.dto";
 import {
   VIOLATION_TYPE,
-  ViolationType,
   INCIDENT_SEVERITY,
   IncidentSeverity,
   INCIDENT_STATUS,
   EVIDENCE_TYPE,
 } from "../../common/constants/incident.constant";
+import {
+  normalizeRuleCode,
+  RULE_CATEGORY,
+  RULE_CODE_REGEX,
+  RuleCategory,
+  SafetyRuleCatalogItem,
+} from "../../common/constants/rule-catalog.constant";
+import { ruleCatalogClient } from "./rule-catalog.client";
 import { AppError } from "../../common/errors/app-error";
 import { ERROR_CODE } from "../../common/errors/error-code";
 import { isUuid } from "../../common/helpers/uuid.helper";
@@ -133,43 +140,46 @@ export function normalizeBoundingBox(
   };
 }
 
-function mapViolationType(rawType: string): ViolationType {
-  const upper = rawType.trim().toUpperCase();
-  if (
-    upper === VIOLATION_TYPE.NO_HELMET ||
-    upper === "NO_HARDHAT" ||
-    upper === "NO_HARD_HAT" ||
-    upper === "HELMET"
-  ) {
-    return VIOLATION_TYPE.NO_HELMET;
+function resolveViolationCode(
+  rawType: string,
+  catalogMap: Map<string, SafetyRuleCatalogItem>,
+): { code: string; category: RuleCategory } {
+  const normalized = normalizeRuleCode(rawType);
+  if (!RULE_CODE_REGEX.test(normalized)) {
+    throw new AppError(
+      `Loại vi phạm AI Vision không hợp lệ: '${rawType}'`,
+      422,
+      ERROR_CODE.VALIDATION_ERROR,
+    );
   }
-  if (
-    upper === VIOLATION_TYPE.NO_VEST ||
-    upper === "SAFETY_VEST" ||
-    upper === "VEST"
-  ) {
-    return VIOLATION_TYPE.NO_VEST;
+  if (normalized === VIOLATION_TYPE.MULTI_VIOLATION) {
+    return { code: VIOLATION_TYPE.MULTI_VIOLATION, category: RULE_CATEGORY.PPE };
   }
-  if (
-    upper === VIOLATION_TYPE.RESTRICTED_AREA ||
-    upper === "UNAUTHORIZED_ZONE" ||
-    upper === "RESTRICT"
-  ) {
-    return VIOLATION_TYPE.RESTRICTED_AREA;
+  const meta = catalogMap.get(normalized);
+  if (meta) {
+    return { code: normalized, category: meta.category };
   }
-  if (upper === VIOLATION_TYPE.MULTI_VIOLATION) {
-    return VIOLATION_TYPE.MULTI_VIOLATION;
-  }
-  throw new AppError(
-    `Loại vi phạm AI Vision không được hỗ trợ: '${rawType}'`,
-    422,
-    ERROR_CODE.VALIDATION_ERROR,
+  // Fail-open cho các mã đúng chuẩn RULE_CODE_REGEX (hỗ trợ mở rộng động mà không cần redeploy incident-service)
+  console.warn(
+    `[AiVision] Violation code '${normalized}' not found in local catalog cache; accepting by RULE_CODE_REGEX.`,
   );
+  return {
+    code: normalized,
+    category:
+      normalized === VIOLATION_TYPE.RESTRICTED_AREA
+        ? RULE_CATEGORY.ZONE
+        : RULE_CATEGORY.PPE,
+  };
 }
 
-function resolveAggregateViolationType(
+function resolveAggregateViolations(
   violations: AiVisionViolationPayload["violations"],
-): ViolationType {
+  catalogMap: Map<string, SafetyRuleCatalogItem>,
+): {
+  violationType: string;
+  ruleCategory: RuleCategory;
+  violationCodes: string[];
+} {
   if (!violations || violations.length === 0) {
     throw new AppError(
       "Sự kiện AI Vision không chứa danh sách vi phạm hợp lệ",
@@ -177,19 +187,24 @@ function resolveAggregateViolationType(
       ERROR_CODE.VALIDATION_ERROR,
     );
   }
-  const distinct = new Set(violations.map((v) => mapViolationType(v.violationType)));
-  if (distinct.size > 1) {
-    return VIOLATION_TYPE.MULTI_VIOLATION;
-  }
-  const first = Array.from(distinct)[0];
-  if (!first) {
+  const resolved = violations.map((v) =>
+    resolveViolationCode(v.violationType, catalogMap),
+  );
+  const distinctCodes = Array.from(new Set(resolved.map((r) => r.code)));
+  const primary = resolved[0];
+  if (!primary) {
     throw new AppError(
       "Không xác định được loại vi phạm tổng hợp từ AI Vision",
       422,
       ERROR_CODE.VALIDATION_ERROR,
     );
   }
-  return first;
+  return {
+    violationType:
+      distinctCodes.length > 1 ? VIOLATION_TYPE.MULTI_VIOLATION : primary.code,
+    ruleCategory: primary.category,
+    violationCodes: distinctCodes,
+  };
 }
 
 function resolveHighestSeverity(
@@ -286,9 +301,22 @@ export class AiVisionIntegrationService {
     const camera = await this.resolveCameraIdentity(payload);
 
     const meta = (payload.metadata || {}) as Record<string, unknown>;
+    const catalogMap = await ruleCatalogClient
+      .getCatalogMap()
+      .catch(() => new Map<string, SafetyRuleCatalogItem>());
     const primaryViolation = payload.violations[0];
-    const violationType = resolveAggregateViolationType(payload.violations);
+    const { violationType, ruleCategory, violationCodes } =
+      resolveAggregateViolations(payload.violations, catalogMap);
     const severity = resolveHighestSeverity(payload);
+    const rawZoneId =
+      (camera as any).zoneId ??
+      (typeof meta.zoneId === "string" && isUuid(meta.zoneId)
+        ? meta.zoneId
+        : null);
+    const rawModelVersionId =
+      typeof meta.modelVersionId === "string" && isUuid(meta.modelVersionId)
+        ? meta.modelVersionId
+        : null;
 
     const rawIdempotencyKey =
       payload.violationId ||
@@ -358,9 +386,13 @@ export class AiVisionIntegrationService {
 
     const createDto: CreateIncidentDto = {
       siteId: camera.siteId,
+      zoneId: rawZoneId,
       cameraId: camera.id,
       violationId,
       violationType,
+      ruleCategory,
+      violationCodes,
+      modelVersionId: rawModelVersionId,
       severity,
       status: INCIDENT_STATUS.PENDING_REVIEW,
       detectedAt: payload.timestamp,

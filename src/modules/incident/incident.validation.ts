@@ -1,12 +1,23 @@
 import { z } from "zod";
 import {
   INCIDENT_STATUS,
-  VIOLATION_TYPE,
   INCIDENT_SEVERITY,
   EVIDENCE_TYPE,
   EVIDENCE_ACCESS_ACTION,
   EVIDENCE_LIFECYCLE_FILTER,
 } from "../../common/constants/incident.constant";
+import {
+  RULE_CATEGORY_VALUES,
+  RULE_CODE_REGEX,
+} from "../../common/constants/rule-catalog.constant";
+
+export const violationCodeSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(RULE_CODE_REGEX, "Loại vi phạm không hợp lệ");
+
+export const ruleCategorySchema = z.enum(RULE_CATEGORY_VALUES);
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -166,14 +177,8 @@ const evidenceFilterShape = {
       EVIDENCE_TYPE.VIDEO_CLIP,
     ])
     .optional(),
-  violationType: z
-    .enum([
-      VIOLATION_TYPE.NO_HELMET,
-      VIOLATION_TYPE.NO_VEST,
-      VIOLATION_TYPE.RESTRICTED_AREA,
-      VIOLATION_TYPE.MULTI_VIOLATION,
-    ])
-    .optional(),
+  violationType: violationCodeSchema.optional(),
+  ruleCategory: ruleCategorySchema.optional(),
   incidentStatus: z
     .enum([
       INCIDENT_STATUS.PENDING_REVIEW,
@@ -248,15 +253,11 @@ export const createIncidentSchema = z.object({
   siteId: uuidSchema,
   cameraId: uuidSchema,
   violationId: uuidSchema.nullable().optional(),
-  violationType: z.enum(
-    [
-      VIOLATION_TYPE.NO_HELMET,
-      VIOLATION_TYPE.NO_VEST,
-      VIOLATION_TYPE.RESTRICTED_AREA,
-      VIOLATION_TYPE.MULTI_VIOLATION,
-    ],
-    { errorMap: () => ({ message: "Loại vi phạm không hợp lệ" }) },
-  ),
+  violationType: violationCodeSchema,
+  ruleCategory: ruleCategorySchema.optional(),
+  violationCodes: z.array(violationCodeSchema).max(50).optional(),
+  zoneId: uuidSchema.nullable().optional(),
+  modelVersionId: uuidSchema.nullable().optional(),
   severity: z
     .enum(
       [
@@ -331,14 +332,9 @@ export const createIncidentSchema = z.object({
 
 export const updateIncidentSchema = z
   .object({
-    violationType: z
-      .enum([
-        VIOLATION_TYPE.NO_HELMET,
-        VIOLATION_TYPE.NO_VEST,
-        VIOLATION_TYPE.RESTRICTED_AREA,
-        VIOLATION_TYPE.MULTI_VIOLATION,
-      ])
-      .optional(),
+    violationType: violationCodeSchema.optional(),
+    ruleCategory: ruleCategorySchema.optional(),
+    violationCodes: z.array(violationCodeSchema).max(50).optional(),
     severity: z
       .enum([
         INCIDENT_SEVERITY.LOW,
@@ -369,16 +365,8 @@ export const incidentQuerySchema = z
     batchId: uuidSchema.optional(),
     includeAssignments: booleanQuerySchema,
     includeAllAssignments: booleanQuerySchema,
-    violationType: z
-      .enum([
-        VIOLATION_TYPE.NO_HELMET,
-        VIOLATION_TYPE.NO_VEST,
-        VIOLATION_TYPE.RESTRICTED_AREA,
-        VIOLATION_TYPE.MULTI_VIOLATION,
-      ], {
-        errorMap: () => ({ message: "Loại vi phạm không hợp lệ" }),
-      })
-      .optional(),
+    violationType: violationCodeSchema.optional(),
+    ruleCategory: ruleCategorySchema.optional(),
     severity: z
       .enum([
         INCIDENT_SEVERITY.LOW,
@@ -432,16 +420,8 @@ export const feedbackDatasetQuerySchema = z
     siteId: uuidSchema.optional(),
     cameraId: uuidSchema.optional(),
     cameraIds: uuidListQuerySchema,
-    violationType: z
-      .enum([
-        VIOLATION_TYPE.NO_HELMET,
-        VIOLATION_TYPE.NO_VEST,
-        VIOLATION_TYPE.RESTRICTED_AREA,
-        VIOLATION_TYPE.MULTI_VIOLATION,
-      ], {
-        errorMap: () => ({ message: "Loại vi phạm không hợp lệ" }),
-      })
-      .optional(),
+    violationType: violationCodeSchema.optional(),
+    ruleCategory: ruleCategorySchema.optional(),
     label: z.enum(["TRUE_VIOLATION", "FALSE_ALARM"], {
       errorMap: () => ({ message: "Nhãn phản hồi chỉ có thể là TRUE_VIOLATION hoặc FALSE_ALARM" }),
     }).optional(),

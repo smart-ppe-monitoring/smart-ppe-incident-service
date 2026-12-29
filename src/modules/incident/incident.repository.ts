@@ -371,9 +371,18 @@ export class IncidentRepository {
           const incident = await tx.incident.create({
             data: {
               siteId: data.siteId,
+              zoneId: data.zoneId ?? null,
               cameraId: data.cameraId,
               violationId: data.violationId || null,
               violationType: data.violationType,
+              ruleCategory:
+                data.ruleCategory ??
+                (data.violationType === "RESTRICTED_AREA" ? "ZONE" : "PPE"),
+              violationCodes:
+                Array.isArray(data.violationCodes) && data.violationCodes.length > 0
+                  ? data.violationCodes
+                  : [data.violationType],
+              modelVersionId: data.modelVersionId ?? null,
               severity: data.severity || "HIGH",
               status: initialStatus,
               detectedAt: new Date(data.detectedAt),
@@ -464,8 +473,12 @@ export class IncidentRepository {
                 payload: {
                   incidentId: incident.id,
                   siteId: incident.siteId,
+                  zoneId: incident.zoneId ?? null,
                   cameraId: incident.cameraId,
                   violationType: incident.violationType,
+                  ruleCategory: incident.ruleCategory ?? null,
+                  violationCodes: incident.violationCodes ?? [incident.violationType],
+                  modelVersionId: incident.modelVersionId ?? null,
                   severity: incident.severity,
                   status: initialStatus,
                   detectedAt: incident.detectedAt.toISOString(),
@@ -660,6 +673,9 @@ export class IncidentRepository {
     }
     if (query.violationType) {
       where.violationType = query.violationType;
+    }
+    if (query.ruleCategory) {
+      where.ruleCategory = query.ruleCategory;
     }
     if (query.severity) {
       where.severity = query.severity;
@@ -1444,6 +1460,9 @@ export class IncidentRepository {
 
     if (query.violationType) {
       where.violationType = query.violationType;
+    }
+    if ((query as any).ruleCategory) {
+      where.ruleCategory = (query as any).ruleCategory;
     }
 
     const fromDate = query.startDate || query.fromDate;
