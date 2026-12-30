@@ -200,7 +200,7 @@ describe("GRP-P1-01..04: Incident hardening regression suite", () => {
     assert.equal(PERMISSIONS.PPE_RELIABILITY_READ, "PPE_RELIABILITY_READ");
     assert.equal(PERMISSIONS.PPE_RELIABILITY_MANAGE, "PPE_RELIABILITY_MANAGE");
     assert.equal(NOTIFICATION_CHANNEL.ZALO_BOT, "ZALO_BOT");
-    assert.equal(DEFAULT_SAFETY_CONFIG.CONFIRMATION_DURATION, 2);
-    assert.equal(DEFAULT_SAFETY_CONFIG.VEST_CONFIRMATION_DURATION, 4);
+    assert.equal(DEFAULT_SAFETY_CONFIG.confirmationDuration, 2);
+    assert.equal(DEFAULT_SAFETY_CONFIG.vestConfirmationDuration, 4);
   });
 });
