@@ -1,48 +1,29 @@
 # smart-ppe-incident-service
 
-> **Incident Management Microservice** cho Hệ thống Giám sát An toàn Lao động Thông minh (**Smart PPE Monitoring System**), phụ trách quản lý sự cố an toàn, vòng đời vi phạm (Pending Review -> Confirmed -> Resolved -> Closed), quy trình Human Review (True Violation vs False Alarm), lưu trữ bằng chứng số có băm SHA-256 và Transactional Outbox Pattern theo chuẩn **D08.pdf (Mục 3.5 & Task BE-06)**.
+Safety violation ingestion, incident lifecycle management, human review (True/False Alarm), evidence integrity, and Transactional Outbox (`:8893` · `ppe_incident_db`) for **Smart PPE Monitoring**.
 
----
+> Part of [`smart-ppe-monitoring`](https://github.com/smart-ppe-monitoring). See [`smart-ppe-infra`](https://github.com/smart-ppe-monitoring/smart-ppe-infra) ([Vietnamese overview](https://github.com/smart-ppe-monitoring/smart-ppe-infra/blob/develop/README.vi.md)) and [ADR-002: Database-per-Service & Transactional Outbox](https://github.com/smart-ppe-monitoring/smart-ppe-infra/blob/develop/docs/adr/002-database-per-service-and-transactional-outbox.md).
 
-## 🏛️ Trách nhiệm nghiệp vụ
+## Ownership & Responsibilities
 
-- **Quản lý sự cố vi phạm (`/api/v1/incidents`)**: Tiếp nhận sự cố phát hiện vi phạm PPE (Không đội mũ, không mặc áo phản quang, xâm nhập vùng cấm).
-- **Máy trạng thái sự cố (State Machine & Audit Trail)**: Chuyển dịch trạng thái bất biến qua `$transaction` nguyên tử, lưu vết lịch sử `incident_status_history`.
-- **Quy trình Human Review (`/api/v1/incidents/:id/review`)**: Cho phép Safety Officer duyệt xác nhận (`CONFIRMED`) hoặc bác bỏ (`DISMISSED` / False Alarm kèm lý do giải trình) để tạo dữ liệu Active Learning huấn luyện lại mô hình AI.
-- **Bằng chứng số & Băm SHA-256 (`/api/v1/evidences`)**: Quản lý ảnh snapshot, video clip vi phạm trên MinIO/S3, kiểm thực mã băm SHA-256 (`/verify-checksum`), tiêu chuẩn bảo mật chống rò rỉ và chống giả mạo hồ sơ thanh tra.
+- **Port / Database:** `:8893` · PostgreSQL 16 (`ppe_incident_db`, Prisma ORM, native UUIDv7 PKs)
+- **Dynamic Violation Ingestion:** Accepts AI violation events via Kafka/internal HTTP, validates rule codes against `RULE_CODE_REGEX` and catalog metadata, and stores `ruleCategory`, `zoneId`, `violationCodes[]`, and `modelVersionId`.
+- **Idempotency & Zero-Loss Events:** Enforces `@unique` on `violationId` (handling `P2002` safely) and persists state-change events in `outbox_events` inside the same ACID transaction before relay to Kafka.
+- **Evidence Security & Review Workflow:** Enforces site-scoped access (anti-BOLA/IDOR), validates `storageKey` prefixes to prevent cross-tenant substitution, cleans up MinIO objects on delete, and supports SHA-256 integrity checks.
+- **Auth & Architecture:** Offline RS256 JWKS verification + Redis revocation check; fail-closed assignment checks; 5-layer module layout.
 
----
-
-## 🚀 Khởi chạy cục bộ (Local Development)
+## Local Setup & Verification
 
 ```bash
-# 1. Cài đặt dependencies
 pnpm install
-
-# 2. Cấu hình biến môi trường
 cp .env.example .env
-
-# 3. Sinh Prisma Client từ schema
 pnpm run prisma:generate
-
-# 4. Khởi chạy chế độ phát triển
-pnpm run dev
-# Server lắng nghe tại http://localhost:8893
+pnpm run db:migrate:deploy
+pnpm dev
 ```
 
----
-
-## 🧪 Kiểm thử tự động (Unit Tests)
-
 ```bash
+pnpm exec tsc --noEmit
+pnpm run build
 pnpm test
-```
-
----
-
-## 🐳 Triển khai Docker
-
-```bash
-docker build -t smart-ppe-incident-service .
-docker run -p 8893:8893 --env-file .env smart-ppe-incident-service
 ```
