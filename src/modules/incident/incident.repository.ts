@@ -47,6 +47,7 @@ import {
 import { AppError } from "../../common/errors/app-error";
 import { ERROR_CODE } from "../../common/errors/error-code";
 import { isUuid } from "../../common/helpers/uuid.helper";
+import { attachTraceIdToPayload } from "../../common/helpers/trace-context.helper";
 
 const ISO_DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -470,7 +471,7 @@ export class IncidentRepository {
               data: {
                 eventType: INCIDENT_OUTBOX_EVENT.CREATED,
                 aggregateId: incident.id,
-                payload: {
+                payload: attachTraceIdToPayload({
                   incidentId: incident.id,
                   siteId: incident.siteId,
                   zoneId: incident.zoneId ?? null,
@@ -483,7 +484,7 @@ export class IncidentRepository {
                   status: initialStatus,
                   detectedAt: incident.detectedAt.toISOString(),
                   timestamp: new Date().toISOString(),
-                },
+                }),
                 status: "PENDING",
               },
             });
@@ -1898,7 +1899,7 @@ export class IncidentRepository {
             data: {
               eventType: INCIDENT_OUTBOX_EVENT.STATUS_CHANGED,
               aggregateId: id,
-              payload: {
+              payload: attachTraceIdToPayload({
                 incidentId: id,
                 siteId: auditContext?.siteId ?? updated?.siteId ?? null,
                 oldStatus: statusForAudit,
@@ -1908,7 +1909,7 @@ export class IncidentRepository {
                 changedFields,
                 reason,
                 timestamp: new Date().toISOString(),
-              },
+              }),
               status: "PENDING",
             },
           });
@@ -2063,7 +2064,7 @@ export class IncidentRepository {
             data: {
               eventType,
               aggregateId: params.incidentId,
-              payload,
+              payload: attachTraceIdToPayload(payload),
               status: "PENDING",
             },
           });
@@ -2202,7 +2203,7 @@ export class IncidentRepository {
           const outboxEntries = pendingIncidents.map((inc: any) => ({
             eventType: INCIDENT_OUTBOX_EVENT.STATUS_CHANGED,
             aggregateId: inc.id,
-            payload: {
+            payload: attachTraceIdToPayload({
               incidentId: inc.id,
               siteId: inc.siteId,
               oldStatus: inc.status,
@@ -2210,7 +2211,7 @@ export class IncidentRepository {
               changedBy: validActorId,
               reason: finalReason,
               timestamp: new Date().toISOString(),
-            },
+            }),
             status: "PENDING",
           }));
 
@@ -2273,11 +2274,15 @@ export class IncidentRepository {
     }>,
   ): Promise<void> {
     if (entries.length === 0) return;
+    const tracedEntries = entries.map((entry) => ({
+      ...entry,
+      payload: attachTraceIdToPayload(entry.payload),
+    }));
     if (typeof tx.outboxEvent?.createMany === "function") {
-      await tx.outboxEvent.createMany({ data: entries });
+      await tx.outboxEvent.createMany({ data: tracedEntries });
     } else if (typeof tx.outboxEvent?.create === "function") {
       await Promise.all(
-        entries.map((entry) => tx.outboxEvent.create({ data: entry })),
+        tracedEntries.map((entry) => tx.outboxEvent.create({ data: entry })),
       );
     }
   }
@@ -2890,7 +2895,7 @@ export class IncidentRepository {
           data: {
             eventType: INCIDENT_OUTBOX_EVENT.COMMENTED,
             aggregateId: incidentId,
-            payload: {
+            payload: attachTraceIdToPayload({
               incidentId,
               commentId: createdComment.id,
               ...(siteId ? { siteId } : {}),
@@ -2901,7 +2906,7 @@ export class IncidentRepository {
                   ? createdComment.createdAt.toISOString()
                   : createdComment.createdAt || new Date().toISOString(),
               timestamp: new Date().toISOString(),
-            },
+            }),
             status: "PENDING",
           },
         });

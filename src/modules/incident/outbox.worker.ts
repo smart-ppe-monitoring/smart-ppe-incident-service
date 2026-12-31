@@ -1,6 +1,15 @@
 import { Kafka, Producer, logLevel } from "kafkajs";
 import { envConfig } from "../../config/env.config";
 import { incidentPrisma } from "../../database/incident.client";
+import {
+  extractTraceIdFromPayload,
+  runWithTraceContext,
+  buildTraceHeaders,
+} from "../../common/helpers/trace-context.helper";
+import {
+  outboxEventsPublishedTotal,
+  serviceLogger,
+} from "../../common/observability";
 
 export interface OutboxEventRecord {
   id: string;
@@ -324,39 +333,62 @@ export class IncidentOutboxWorker {
 
         for (const event of events) {
           const nextAttempts = (event.attempts ?? 0) + 1;
+          const traceId = extractTraceIdFromPayload(event.payload) || event.id;
           const envelope = {
             eventId: event.id,
             topic: event.eventType,
-            traceId: event.id,
+            traceId,
             timestamp: Date.now(),
             producer: "ppe-incident-service",
             payload: event.payload,
           };
 
-          try {
-            await this.publisher.publish(
-              event.eventType,
-              event.aggregateId || event.id,
-              JSON.stringify(envelope),
-              {
-                "event-id": event.id,
-                "event-type": event.eventType,
-              },
-            );
-            await this.repository.markPublished(event.id, nextAttempts);
-            published += 1;
-          } catch (err: any) {
-            failed += 1;
-            const errMsg = err?.message || String(err);
-            await this.repository
-              .markFailedAttempt(event.id, nextAttempts, this.maxAttempts, errMsg)
-              .catch((markErr: unknown) => {
-                console.warn(
-                  `[Incident OutboxWorker] Failed to record retry state for ${event.id}:`,
-                  (markErr as Error)?.message || markErr,
+          await runWithTraceContext(
+            { traceId, requestId: traceId, service: "incident-service", source: "outbox" },
+            async () => {
+              try {
+                await this.publisher.publish(
+                  event.eventType,
+                  event.aggregateId || event.id,
+                  JSON.stringify(envelope),
+                  buildTraceHeaders(
+                    {
+                      "event-id": event.id,
+                      "event-type": event.eventType,
+                    },
+                    traceId,
+                  ),
                 );
-              });
-          }
+                await this.repository.markPublished(event.id, nextAttempts);
+                outboxEventsPublishedTotal.inc({
+                  event_type: event.eventType,
+                  status: "published",
+                });
+                published += 1;
+              } catch (err: any) {
+                failed += 1;
+                outboxEventsPublishedTotal.inc({
+                  event_type: event.eventType,
+                  status: "failed",
+                });
+                const errMsg = err?.message || String(err);
+                serviceLogger.warn("outbox_publish_failed", {
+                  eventId: event.id,
+                  eventType: event.eventType,
+                  attempt: nextAttempts,
+                  error: errMsg,
+                });
+                await this.repository
+                  .markFailedAttempt(event.id, nextAttempts, this.maxAttempts, errMsg)
+                  .catch((markErr: unknown) => {
+                    serviceLogger.warn("outbox_mark_failed_error", {
+                      eventId: event.id,
+                      error: (markErr as Error)?.message || String(markErr),
+                    });
+                  });
+              }
+            },
+          );
         }
 
         return { fetched, published, failed };

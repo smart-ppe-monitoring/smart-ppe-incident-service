@@ -4,7 +4,12 @@ import {
   IncidentService,
   incidentService,
 } from "../incident/incident.service";
-import { SYSTEM_ACTOR_UUID } from "../incident/incident.repository";
+import {
+  SYSTEM_ACTOR_UUID,
+  isDeduplicatedIncident,
+} from "../incident/incident.repository";
+import { getTraceContext } from "../../common/helpers/trace-context.helper";
+import { incidentsIngestedTotal } from "../../common/observability";
 import { CreateIncidentDto } from "../incident/incident.dto";
 import {
   VIOLATION_TYPE,
@@ -443,17 +448,31 @@ export class AiVisionIntegrationService {
         : {}),
     };
 
-    const created = await this.incidents.createIncident(
-      createDto,
-      SYSTEM_ACTOR_UUID,
-      { cameraCode: camera.code },
-    );
+    const ingestSource =
+      getTraceContext()?.source === "kafka" ? "kafka" : "http";
+    let created;
+    try {
+      created = await this.incidents.createIncident(
+        createDto,
+        SYSTEM_ACTOR_UUID,
+        { cameraCode: camera.code },
+      );
+    } catch (err) {
+      incidentsIngestedTotal.inc({ source: ingestSource, result: "error" });
+      throw err;
+    }
+    const deduplicated = isDeduplicatedIncident(created);
+    incidentsIngestedTotal.inc({
+      source: ingestSource,
+      result: deduplicated ? "deduplicated" : "created",
+    });
     return {
       incident: created,
       violationId,
       cameraId: camera.id,
       siteId: camera.siteId,
       storageKey,
+      deduplicated,
     };
   }
 

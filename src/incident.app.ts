@@ -1,7 +1,6 @@
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
-import morgan from "morgan";
 import cookieParser from "cookie-parser";
 import {
   errorMiddleware,
@@ -25,6 +24,7 @@ import {
   requireGatewayOrigin,
 } from "./middlewares/request-id.middleware";
 import { envConfig } from "./config/env.config";
+import { serviceLogger, serviceMetrics } from "./common/observability";
 import { buildOpenApiSpec } from "./config/openapi/openapi.registry";
 import { registerIncidentOpenApi } from "./modules/incident/incident.openapi";
 
@@ -47,6 +47,8 @@ incidentApp.set("trust proxy", envConfig.trustProxy);
 
 // 1. Distributed Tracing & Security Headers
 incidentApp.use(requestIdMiddleware);
+incidentApp.use(serviceMetrics.middleware);
+incidentApp.get("/metrics", serviceMetrics.metricsHandler);
 incidentApp.use(
   helmet({
     contentSecurityPolicy: {
@@ -92,7 +94,22 @@ const corsOptions: cors.CorsOptions = {
   credentials: true,
 };
 incidentApp.use(cors(corsOptions));
-incidentApp.use(morgan(envConfig.nodeEnv === "production" ? "combined" : "dev"));
+incidentApp.use((req, res, next) => {
+  const startNs = process.hrtime.bigint();
+  res.on("finish", () => {
+    const durationMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+    serviceLogger.httpAccess({
+      method: req.method,
+      url: req.originalUrl || req.url || "/",
+      statusCode: res.statusCode,
+      durationMs,
+      contentLength: res.getHeader("content-length") as string | number | undefined,
+      ip: req.ip,
+      userAgent: req.headers["user-agent"],
+    });
+  });
+  next();
+});
 incidentApp.use(express.json({ limit: "2mb" }));
 incidentApp.use(express.urlencoded({ extended: true, limit: "2mb" }));
 incidentApp.use(cookieParser());

@@ -6,6 +6,17 @@ import {
   KAFKA_TOPICS,
 } from "../../common/constants/kafka.constant";
 import {
+  extractTraceIdFromHeaders,
+  extractTraceIdFromPayload,
+  runWithTraceContext,
+  buildTraceHeaders,
+  getOrCreateTraceId,
+} from "../../common/helpers/trace-context.helper";
+import {
+  kafkaMessagesTotal,
+  serviceLogger,
+} from "../../common/observability";
+import {
   AiVisionIntegrationService,
   aiVisionIntegrationService,
 } from "./ai-vision.service";
@@ -26,6 +37,7 @@ export type DlqPublisherFn = (record: {
   rawValue: string;
   failedAt: string;
   consumerGroup: string;
+  traceId?: string;
 }) => Promise<void>;
 
 const KAFKA_RECONNECT_DELAY_MS = 15_000;
@@ -109,7 +121,9 @@ export class AiVisionKafkaConsumer {
     originalTopic: string,
     rawValue: string,
     errorMessage: string,
+    traceId?: string,
   ): Promise<void> {
+    const resolvedTraceId = traceId || getOrCreateTraceId();
     const dlqRecord = {
       topic: KAFKA_TOPICS.PPE_DEAD_LETTER_QUEUE,
       originalTopic,
@@ -117,6 +131,7 @@ export class AiVisionKafkaConsumer {
       rawValue,
       failedAt: new Date().toISOString(),
       consumerGroup: KAFKA_CONSUMER_GROUPS.INCIDENT_SERVICE,
+      traceId: resolvedTraceId,
     };
 
     try {
@@ -132,38 +147,70 @@ export class AiVisionKafkaConsumer {
         messages: [
           {
             value: JSON.stringify(dlqRecord),
+            headers: buildTraceHeaders({}, resolvedTraceId),
           },
         ],
       });
     } catch (dlqErr: any) {
-      console.error(
-        `[Incident Kafka Consumer] Failed to publish message to DLQ '${KAFKA_TOPICS.PPE_DEAD_LETTER_QUEUE}':`,
-        dlqErr?.message || dlqErr,
-      );
+      serviceLogger.error("kafka_dlq_publish_failed", {
+        topic: KAFKA_TOPICS.PPE_DEAD_LETTER_QUEUE,
+        error: dlqErr?.message || String(dlqErr),
+      });
       throw dlqErr;
     }
   }
 
-  async handleMessageValue(rawValue: string): Promise<KafkaIngestResult> {
+  async handleMessageValue(
+    rawValue: string,
+    headers?: Record<string, unknown>,
+  ): Promise<KafkaIngestResult> {
     const topic =
       envConfig.kafka.violationTopic || KAFKA_TOPICS.PPE_VIOLATION_DETECTED;
-    const result = await this.processRawMessage(rawValue);
-    if (!result.success) {
-      if (result.retryable) {
-        throw new Error(
-          `[Incident Kafka Consumer] Transient error processing message on ${topic}: ${result.error}`,
-        );
+
+    let traceId = extractTraceIdFromHeaders(headers);
+    if (!traceId) {
+      try {
+        const parsed = JSON.parse(rawValue);
+        traceId = extractTraceIdFromPayload(parsed);
+      } catch {
+        // invalid JSON handled inside processRawMessage
       }
-      await this.publishToDeadLetterQueue(
-        topic,
-        rawValue,
-        result.error || "Unknown non-retryable ingestion error",
-      );
-      console.warn(
-        `[Incident Kafka Consumer] Routed non-retryable message on ${topic} to DLQ: ${result.error}`,
-      );
     }
-    return result;
+    const resolvedTraceId = traceId || getOrCreateTraceId();
+
+    return runWithTraceContext(
+      {
+        traceId: resolvedTraceId,
+        requestId: resolvedTraceId,
+        service: "incident-service",
+        source: "kafka",
+      },
+      async () => {
+        const result = await this.processRawMessage(rawValue);
+        if (!result.success) {
+          if (result.retryable) {
+            kafkaMessagesTotal.inc({ topic, status: "retry_error" });
+            throw new Error(
+              `[Incident Kafka Consumer] Transient error processing message on ${topic}: ${result.error}`,
+            );
+          }
+          kafkaMessagesTotal.inc({ topic, status: "dlq" });
+          await this.publishToDeadLetterQueue(
+            topic,
+            rawValue,
+            result.error || "Unknown non-retryable ingestion error",
+            resolvedTraceId,
+          );
+          serviceLogger.warn("kafka_message_routed_to_dlq", {
+            topic,
+            error: result.error,
+          });
+          return result;
+        }
+        kafkaMessagesTotal.inc({ topic, status: "processed" });
+        return result;
+      },
+    );
   }
 
   private scheduleReconnect(): void {
@@ -241,7 +288,10 @@ export class AiVisionKafkaConsumer {
       await this.consumer.run({
         eachMessage: async ({ message }) => {
           if (!message.value) return;
-          await this.handleMessageValue(message.value.toString("utf-8"));
+          await this.handleMessageValue(
+            message.value.toString("utf-8"),
+            message.headers as Record<string, unknown> | undefined,
+          );
         },
       });
       this.isRunning = true;

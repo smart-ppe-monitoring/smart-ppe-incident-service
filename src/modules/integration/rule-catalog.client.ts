@@ -4,6 +4,7 @@ import {
   SafetyRuleCatalogItem,
 } from "../../common/constants/rule-catalog.constant";
 import { GATEWAY_HEADERS } from "../../common/constants/gateway.constant";
+import { buildTraceHeaders } from "../../common/helpers/trace-context.helper";
 import { envConfig } from "../../config/env.config";
 
 const CACHE_TTL_MS = 5 * 60_000;
@@ -67,9 +68,9 @@ export class RuleCatalogClient {
           `${baseUrl}/api/v1/safety-rules/internal/catalog?includeArchived=true`,
           {
             method: "GET",
-            headers: {
+            headers: buildTraceHeaders({
               [GATEWAY_HEADERS.INTERNAL_SERVICE_TOKEN]: token,
-            },
+            }),
             signal: controller.signal,
           },
         );

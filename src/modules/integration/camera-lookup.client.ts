@@ -1,5 +1,6 @@
 import { envConfig } from "../../config/env.config";
 import { GATEWAY_HEADERS } from "../../common/constants/gateway.constant";
+import { buildTraceHeaders } from "../../common/helpers/trace-context.helper";
 import { AppError } from "../../common/errors/app-error";
 import { ERROR_CODE } from "../../common/errors/error-code";
 
@@ -20,9 +21,9 @@ export class CameraLookupClient {
   private readonly TTL_MS = 60_000;
 
   private buildHeaders(): Record<string, string> {
-    const headers: Record<string, string> = {
+    const headers: Record<string, string> = buildTraceHeaders({
       Accept: "application/json",
-    };
+    });
     if (envConfig.internalService.token) {
       headers[GATEWAY_HEADERS.INTERNAL_SERVICE_TOKEN] =
         envConfig.internalService.token;
