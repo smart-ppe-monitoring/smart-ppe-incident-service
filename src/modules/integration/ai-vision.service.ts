@@ -38,6 +38,11 @@ import {
   CameraLookupClient,
   cameraLookupClient,
 } from "./camera-lookup.client";
+import {
+  CachedDedupIncidentSummary,
+  ViolationDedupCache,
+  violationDedupCache,
+} from "./violation-dedup-cache";
 
 export interface BatchIngestResult {
   total: number;
@@ -231,6 +236,10 @@ export class AiVisionIntegrationService {
   constructor(
     private readonly incidents: IncidentService = incidentService,
     private readonly cameraClient: Pick<CameraLookupClient, "lookupCamera"> = cameraLookupClient,
+    private readonly dedupCache: Pick<
+      ViolationDedupCache,
+      "tryClaimOrGet" | "markCompleted" | "releaseClaim"
+    > = violationDedupCache,
   ) {}
 
   private unwrapPayload(input: AiVisionEventInput): {
@@ -350,6 +359,46 @@ export class AiVisionIntegrationService {
       camera.code,
       snapFileName,
     );
+
+    const ingestSource =
+      getTraceContext()?.source === "kafka" ? "kafka" : "http";
+
+    // Redis SET NX EX fast-path: reject concurrent/repeat bursts before opening a PostgreSQL transaction
+    const dedupResult = await this.dedupCache.tryClaimOrGet(violationId);
+    if (dedupResult.status === "hit_cached") {
+      incidentsIngestedTotal.inc({ source: ingestSource, result: "deduplicated" });
+      return {
+        incident: dedupResult.incident,
+        violationId,
+        cameraId: camera.id,
+        siteId: camera.siteId,
+        storageKey,
+        deduplicated: true,
+      };
+    }
+    if (dedupResult.status === "hit_inflight") {
+      const inFlightIncident: CachedDedupIncidentSummary = {
+        id: violationId,
+        violationId,
+        siteId: camera.siteId,
+        cameraId: camera.id,
+        violationType,
+        severity,
+        status: INCIDENT_STATUS.PENDING_REVIEW,
+        detectedAt: payload.timestamp,
+        deduplicated: true,
+        inFlight: true,
+      };
+      incidentsIngestedTotal.inc({ source: ingestSource, result: "deduplicated" });
+      return {
+        incident: inFlightIncident,
+        violationId,
+        cameraId: camera.id,
+        siteId: camera.siteId,
+        storageKey,
+        deduplicated: true,
+      };
+    }
 
     const detections = Array.isArray(payload.detections) ? payload.detections : [];
 
@@ -478,8 +527,6 @@ export class AiVisionIntegrationService {
         : {}),
     };
 
-    const ingestSource =
-      getTraceContext()?.source === "kafka" ? "kafka" : "http";
     let created;
     try {
       created = await this.incidents.createIncident(
@@ -488,8 +535,26 @@ export class AiVisionIntegrationService {
         { cameraCode: camera.code },
       );
     } catch (err) {
+      if (dedupResult.status === "claimed") {
+        await this.dedupCache.releaseClaim(violationId);
+      }
       incidentsIngestedTotal.inc({ source: ingestSource, result: "error" });
       throw err;
+    }
+    if (dedupResult.status === "claimed") {
+      await this.dedupCache.markCompleted(violationId, {
+        id: created.id,
+        violationId,
+        siteId: created.siteId,
+        cameraId: created.cameraId,
+        violationType: created.violationType,
+        severity: created.severity,
+        status: created.status,
+        detectedAt:
+          created.detectedAt instanceof Date
+            ? created.detectedAt.toISOString()
+            : String(created.detectedAt),
+      });
     }
     const deduplicated = isDeduplicatedIncident(created);
     incidentsIngestedTotal.inc({

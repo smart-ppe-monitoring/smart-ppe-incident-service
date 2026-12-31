@@ -13,7 +13,10 @@ import incidentApp, {
   defaultIncidentOutboxWorker,
 } from "./incident.app";
 import { envConfig } from "./config/env.config";
-import { closeSharedRateLimitRedisClient } from "./middlewares/rate-limit.middleware";
+import {
+  closeSharedRateLimitRedisClient,
+  getSharedRateLimitRedisClient,
+} from "./middlewares/rate-limit.middleware";
 import { incidentPrisma } from "./database/incident.client";
 
 const PORT = envConfig.incident.port || 8893;
@@ -33,6 +36,7 @@ export const server = incidentApp.listen(PORT, () => {
   console.log(
     `[Incident Service] ✅ Listening for incidents, evidences and lifecycle transitions on port ${PORT}`,
   );
+  getSharedRateLimitRedisClient();
   void defaultAiVisionConsumer.start();
   void defaultIncidentOutboxWorker.start();
 });

@@ -163,6 +163,8 @@ export const envSchema = z
     INCIDENT_PORT: z.coerce.number().int().positive().default(8893),
     INCIDENT_SERVICE_STANDALONE: z.string().default("false"),
     INCIDENT_SERVICE_URL: z.string().default("http://localhost:8893"),
+    INCIDENT_DEDUP_CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(300),
+    INCIDENT_DEDUP_INFLIGHT_TTL_SECONDS: z.coerce.number().int().positive().default(30),
 
 
 
@@ -504,6 +506,8 @@ export const envConfig = {
     port: _env.INCIDENT_PORT,
     standalone: _env.INCIDENT_SERVICE_STANDALONE === "true",
     serviceUrl: _env.INCIDENT_SERVICE_URL,
+    dedupCacheTtlSeconds: _env.INCIDENT_DEDUP_CACHE_TTL_SECONDS,
+    dedupInflightTtlSeconds: _env.INCIDENT_DEDUP_INFLIGHT_TTL_SECONDS,
   },
   minio: {
     endpoint: _env.MINIO_ENDPOINT.trim() || _env.PPE_MINIO_ENDPOINT,

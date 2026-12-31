@@ -41,3 +41,10 @@ export const datasetExportsTotal = new Counter({
   labelNames: ["format", "result"],
   registers: [serviceMetrics.registry],
 });
+
+export const incidentDedupCacheTotal = new Counter({
+  name: "ppe_incident_dedup_cache_total",
+  help: "Total Redis fast-path deduplication checks for AI vision ingestion",
+  labelNames: ["outcome"],
+  registers: [serviceMetrics.registry],
+});
