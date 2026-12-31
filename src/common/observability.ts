@@ -27,3 +27,17 @@ export const incidentsIngestedTotal = new Counter({
   labelNames: ["source", "result"],
   registers: [serviceMetrics.registry],
 });
+
+export const datasetSamplesStagedTotal = new Counter({
+  name: "ppe_dataset_samples_staged_total",
+  help: "Total reviewed incident samples auto-staged into ppe-datasets",
+  labelNames: ["label", "result"],
+  registers: [serviceMetrics.registry],
+});
+
+export const datasetExportsTotal = new Counter({
+  name: "ppe_dataset_exports_total",
+  help: "Total retraining dataset export jobs executed by incident-service",
+  labelNames: ["format", "result"],
+  registers: [serviceMetrics.registry],
+});

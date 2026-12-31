@@ -137,6 +137,7 @@ export interface CreateIncidentDto {
   description?: string | null;
   initialEvidence?: Omit<CreateEvidenceDto, "incidentId">;
   initialReferenceEvidence?: Omit<CreateEvidenceDto, "incidentId">;
+  initialRawEvidence?: Omit<CreateEvidenceDto, "incidentId">;
 }
 
 export interface UpdateIncidentDto {
@@ -151,6 +152,7 @@ export interface IncidentUserContext {
   id?: string;
   email?: string;
   role?: string;
+  permissions?: string[];
   siteId?: string | null;
   siteIds?: string[];
 }
@@ -461,6 +463,11 @@ export interface FeedbackDatasetQueryDto {
   endDate?: Date | string;
 }
 
+export interface FeedbackDatasetPaginationMeta extends PaginationMeta {
+  rawFrameCount: number;
+  missingRawFrameCount: number;
+}
+
 export interface FeedbackDatasetItemDto {
   incidentId: string;
   label: FeedbackDatasetLabel;
@@ -475,6 +482,49 @@ export interface FeedbackDatasetItemDto {
   siteId: string;
   detectedAt: Date;
   snapshotStorageKey: string | null;
+  rawFrameStorageKey: string | null;
+  hasRawFrame: boolean;
+  evidenceWidth: number | null;
+  evidenceHeight: number | null;
   aiDetections: Record<string, unknown> | null;
+}
+
+export interface ExportYoloDatasetDto {
+  siteId?: string;
+  cameraId?: string;
+  cameraIds?: string[];
+  violationType?: ViolationType;
+  ruleCategory?: RuleCategory;
+  label?: FeedbackDatasetLabel;
+  fromDate?: Date | string;
+  toDate?: Date | string;
+  startDate?: Date | string;
+  endDate?: Date | string;
+  maxSamples?: number;
+  emptyFalseAlarmLabels?: boolean;
+  includeSnapshotFallback?: boolean;
+}
+
+export interface ExportYoloDatasetResultDto {
+  exportId: string;
+  bucket: string;
+  storageKey: string | null;
+  fileName: string | null;
+  downloadUrl: string | null;
+  expiresInSeconds: number;
+  fileSize: number;
+  checksum: string | null;
+  includedCount: number;
+  falseAlarmCount: number;
+  trueViolationCount: number;
+  rawFrameCount: number;
+  snapshotFallbackCount: number;
+  skippedMissingRawCount: number;
+  skippedStorageErrorCount: number;
+  totalMatched: number;
+  classNames: string[];
+  emptyFalseAlarmLabels: boolean;
+  includeSnapshotFallback: boolean;
+  exportedAt: string;
 }
 

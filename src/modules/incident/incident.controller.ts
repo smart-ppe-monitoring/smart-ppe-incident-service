@@ -6,6 +6,7 @@ import {
   IncidentQueryDto,
   IncidentStatusCountsQueryDto,
   FeedbackDatasetQueryDto,
+  ExportYoloDatasetDto,
   ReviewIncidentDto,
   BatchReviewIncidentDto,
   ResolveIncidentDto,
@@ -139,6 +140,32 @@ export class IncidentController {
         success: true,
         data: result.data,
         meta: result.meta,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  exportYoloDataset = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      const actorId = getActorId(req);
+      const body = req.body as ExportYoloDatasetDto;
+      const result = await this.service.exportYoloDatasetZip(
+        body,
+        actorId,
+        req.user,
+      );
+      res.json({
+        success: true,
+        message:
+          result.includedCount > 0
+            ? `Đã đóng gói ${result.includedCount} mẫu YOLO Dataset tái huấn luyện`
+            : "Không có mẫu ảnh hợp lệ nào khớp bộ lọc để đóng gói",
+        data: result,
       });
     } catch (error) {
       next(error);

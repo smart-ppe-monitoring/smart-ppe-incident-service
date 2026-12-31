@@ -15,6 +15,7 @@ import {
   incidentQuerySchema,
   incidentStatusCountsQuerySchema,
   feedbackDatasetQuerySchema,
+  exportYoloDatasetSchema,
   batchReviewIncidentsSchema,
   batchAssignIncidentsSchema,
   batchResolveIncidentsSchema,
@@ -157,6 +158,15 @@ incidentRouter.get(
   ),
   validate(feedbackDatasetQuerySchema, "query"),
   incidentController.getFeedbackDataset,
+);
+
+incidentRouter.post(
+  "/feedback-dataset/export-yolo",
+  authMiddleware,
+  maintenanceGuard(),
+  requirePermission(PERMISSIONS.PPE_MODEL_MANAGE),
+  validate(exportYoloDatasetSchema),
+  incidentController.exportYoloDataset,
 );
 
 // Internal M2M endpoint cho Notification Service tra cứu sự cố & tải ảnh bằng chứng (MUST stay before /:id param route)

@@ -10,6 +10,14 @@ import {
   evidenceStorageService,
 } from "../../common/services/evidence-storage.service";
 import {
+  DatasetRetrainingService,
+  datasetRetrainingService,
+} from "./dataset-retraining.service";
+import {
+  getTraceContext,
+  runWithTraceContext,
+} from "../../common/helpers/trace-context.helper";
+import {
   NotificationService,
   notificationService,
 } from "./notification-client.interface";
@@ -31,6 +39,10 @@ import {
   IncidentAnalyticsSummaryDto,
   FeedbackDatasetQueryDto,
   FeedbackDatasetItemDto,
+  FeedbackDatasetLabel,
+  FeedbackDatasetPaginationMeta,
+  ExportYoloDatasetDto,
+  ExportYoloDatasetResultDto,
   IncidentItemDto,
   PaginatedResultDto,
   ReviewIncidentDto,
@@ -71,6 +83,7 @@ import {
 } from "../../common/constants/incident.constant";
 import { SUPPORTED_IMAGE_MIME_TYPES } from "../../common/constants/media.constant";
 import { ROLES } from "../../common/constants/role.constant";
+import { PERMISSIONS } from "../../common/constants/permission.constant";
 import { isUuid } from "../../common/helpers/uuid.helper";
 import { ALLOWED_EVIDENCE_MIME_TYPES } from "./evidence-storage.validation";
 
@@ -79,17 +92,71 @@ export class IncidentService {
   private readonly storage: EvidenceStorageService;
   private readonly notification: NotificationService;
   private readonly identityDirectory: IdentityUserDirectory;
+  private readonly datasetRetraining: DatasetRetrainingService;
 
   constructor(
     repository?: IncidentRepository,
     storage?: EvidenceStorageService,
     notification?: NotificationService,
     identityDirectory?: IdentityUserDirectory,
+    datasetRetraining?: DatasetRetrainingService,
   ) {
     this.repository = repository || incidentRepository;
     this.storage = storage || evidenceStorageService;
     this.notification = notification || notificationService;
     this.identityDirectory = identityDirectory || identityUserDirectory;
+    this.datasetRetraining =
+      datasetRetraining ||
+      (repository || storage
+        ? new DatasetRetrainingService(this.repository, this.storage)
+        : datasetRetrainingService);
+  }
+
+  private isPrivilegedDatasetUser(userContext?: IncidentUserContext): boolean {
+    if (!userContext) return false;
+    if (userContext.role === ROLES.ADMIN || userContext.role === "ADMIN") {
+      return true;
+    }
+    return Boolean(
+      Array.isArray(userContext.permissions) &&
+        userContext.permissions.includes(PERMISSIONS.PPE_MODEL_MANAGE),
+    );
+  }
+
+  private assertRawFrameReadAccess(userContext?: IncidentUserContext): void {
+    if (userContext && !this.isPrivilegedDatasetUser(userContext)) {
+      throw new AppError(
+        "Chỉ ADMIN hoặc tài khoản có quyền PPE_MODEL_MANAGE mới được truy cập ảnh gốc RAW_FRAME",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
+  }
+
+  private triggerAsyncDatasetStaging(
+    incidentIds: string[],
+    label: FeedbackDatasetLabel,
+    reviewReason?: string | null,
+    reviewedBy?: string | null,
+  ): void {
+    if (!incidentIds.length) return;
+    const parentTrace = getTraceContext();
+    const run = async () => {
+      for (const incidentId of incidentIds) {
+        await this.datasetRetraining.stageReviewedIncident(
+          incidentId,
+          label,
+          reviewReason,
+          reviewedBy,
+        );
+      }
+    };
+    const scheduled = parentTrace
+      ? () => runWithTraceContext(parentTrace, run)
+      : run;
+    void scheduled().catch(() => {
+      // Non-blocking: staging errors are logged and counted inside DatasetRetrainingService
+    });
   }
 
   private buildEvidenceAccessSnapshot(evidence: any) {
@@ -136,6 +203,14 @@ export class IncidentService {
         data.initialReferenceEvidence.storageKey,
         data.siteId,
         "storageKey của ảnh đối chứng ban đầu không thuộc phạm vi công trường của sự cố",
+      );
+    }
+
+    if (data.initialRawEvidence?.storageKey && data.siteId) {
+      this.assertStorageKeySiteScope(
+        data.initialRawEvidence.storageKey,
+        data.siteId,
+        "storageKey của ảnh gốc raw_frame không thuộc phạm vi công trường của sự cố",
       );
     }
 
@@ -383,7 +458,11 @@ export class IncidentService {
     });
   }
 
-  async getIncidentById(id: string, userContext?: IncidentUserContext) {
+  async getIncidentById(
+    id: string,
+    userContext?: IncidentUserContext,
+    options?: { includeRawFrame?: boolean },
+  ) {
     const incident = await this.repository.findIncidentById(id);
     if (!incident) {
       throw new AppError(
@@ -393,6 +472,22 @@ export class IncidentService {
       );
     }
     this.assertIncidentSiteAccess(incident.siteId, userContext);
+
+    const rawEvidencesList = Array.isArray(incident.evidences)
+      ? incident.evidences
+      : [];
+    const hasRawFrame =
+      Boolean((incident as any).hasRawFrame) ||
+      rawEvidencesList.some(
+        (ev: any) => ev?.evidenceType === EVIDENCE_TYPE.RAW_FRAME,
+      );
+    const visibleEvidences =
+      options?.includeRawFrame || !Array.isArray(incident.evidences)
+        ? incident.evidences
+        : rawEvidencesList.filter(
+            (ev: any) => ev?.evidenceType !== EVIDENCE_TYPE.RAW_FRAME,
+          );
+
     const hasComments =
       Array.isArray(incident.comments) && incident.comments.length > 0;
     const hasAssignments =
@@ -400,13 +495,14 @@ export class IncidentService {
     const hasStatusHistory =
       Array.isArray(incident.statusHistory) && incident.statusHistory.length > 0;
     const signedEvidences = await this.attachPresignedEvidences(
-      incident.evidences,
+      visibleEvidences,
     );
 
     if (!hasComments && !hasAssignments && !hasStatusHistory) {
       return {
         ...incident,
-        ...(signedEvidences !== incident.evidences
+        hasRawFrame,
+        ...(Array.isArray(incident.evidences)
           ? { evidences: signedEvidences }
           : {}),
       };
@@ -426,7 +522,8 @@ export class IncidentService {
 
     return {
       ...incident,
-      ...(signedEvidences !== incident.evidences
+      hasRawFrame,
+      ...(Array.isArray(incident.evidences)
         ? { evidences: signedEvidences }
         : {}),
       ...(hasComments && userMap.size > 0
@@ -847,7 +944,10 @@ export class IncidentService {
   async getFeedbackDataset(
     query: FeedbackDatasetQueryDto,
     userContext?: IncidentUserContext,
-  ): Promise<PaginatedResultDto<FeedbackDatasetItemDto>> {
+  ): Promise<{
+    data: FeedbackDatasetItemDto[];
+    meta: FeedbackDatasetPaginationMeta;
+  }> {
     const siteFilter = this.resolveAllowedSiteIds(userContext);
     if (siteFilter !== undefined) {
       if (siteFilter.length === 0) {
@@ -858,6 +958,8 @@ export class IncidentService {
             page: query.page || 1,
             limit: query.limit || 50,
             totalPages: 0,
+            rawFrameCount: 0,
+            missingRawFrameCount: 0,
           },
         };
       }
@@ -869,12 +971,26 @@ export class IncidentService {
             page: query.page || 1,
             limit: query.limit || 50,
             totalPages: 0,
+            rawFrameCount: 0,
+            missingRawFrameCount: 0,
           },
         };
       }
     }
 
     return this.repository.findFeedbackDataset(query, siteFilter);
+  }
+
+  async exportYoloDatasetZip(
+    dto: ExportYoloDatasetDto,
+    actorId: string,
+    userContext?: IncidentUserContext,
+  ): Promise<ExportYoloDatasetResultDto> {
+    return this.datasetRetraining.exportYoloDatasetZip(
+      dto,
+      actorId,
+      userContext,
+    );
   }
 
   async updateIncident(
@@ -954,7 +1070,10 @@ export class IncidentService {
   }
 
   async deleteIncident(id: string, userContext?: IncidentUserContext) {
-    const incident = await this.getIncidentById(id, userContext);
+    // Include RAW_FRAME so MinIO cleanup deletes clean retraining frames too (no orphaned objects)
+    const incident = await this.getIncidentById(id, userContext, {
+      includeRawFrame: true,
+    });
 
     if (incident.status === INCIDENT_STATUS.CLOSED) {
       throw new AppError(
@@ -1053,13 +1172,24 @@ export class IncidentService {
         ? dto.reason || "Xác nhận vi phạm quy chuẩn an toàn PPE"
         : dto.reason;
 
-    return this.repository.transitionStatus({
+    const updated = await this.repository.transitionStatus({
       incidentId: id,
       oldStatus: incident.status,
       newStatus,
       changedBy: actorId,
       reason,
     });
+
+    this.triggerAsyncDatasetStaging(
+      [id],
+      newStatus === INCIDENT_STATUS.DISMISSED
+        ? "FALSE_ALARM"
+        : "TRUE_VIOLATION",
+      reason,
+      actorId,
+    );
+
+    return updated;
   }
 
   async batchReviewIncidents(
@@ -1083,13 +1213,24 @@ export class IncidentService {
       };
     }
 
-    return this.repository.batchTransitionStatus({
+    const result = await this.repository.batchTransitionStatus({
       incidentIds: uniqueIds,
       action: dto.action,
       changedBy: actorId,
       reason: dto.resolutionNote,
       siteFilter,
     });
+
+    if (result.updatedIds.length > 0) {
+      this.triggerAsyncDatasetStaging(
+        result.updatedIds,
+        dto.action === "REJECT" ? "FALSE_ALARM" : "TRUE_VIOLATION",
+        dto.resolutionNote,
+        actorId,
+      );
+    }
+
+    return result;
   }
 
   async resolveIncident(
@@ -1737,6 +1878,10 @@ export class IncidentService {
     // SEC-09 / Issue #3: Fail-closed Site-level Ownership / BOLA guard
     this.assertEvidenceSiteAccess(evidence, userContext);
 
+    if (evidence.evidenceType === EVIDENCE_TYPE.RAW_FRAME) {
+      this.assertRawFrameReadAccess(userContext);
+    }
+
     if (actorId && typeof this.repository.logEvidenceAccess === "function") {
       // Ghi nhận log truy cập bằng chứng không đồng bộ, không chặn luồng trả dữ liệu
       this.repository
@@ -1758,6 +1903,9 @@ export class IncidentService {
     query: EvidenceQueryDto,
     userContext?: IncidentUserContext,
   ) {
+    if (query.evidenceType === EVIDENCE_TYPE.RAW_FRAME) {
+      this.assertRawFrameReadAccess(userContext);
+    }
     const siteFilter = this.resolveAllowedSiteIds(userContext);
     if (siteFilter !== undefined) {
       if (
@@ -1783,6 +1931,9 @@ export class IncidentService {
     query: EvidenceSummaryQueryDto,
     userContext?: IncidentUserContext,
   ): Promise<EvidenceSummaryDto> {
+    if (query.evidenceType === EVIDENCE_TYPE.RAW_FRAME) {
+      this.assertRawFrameReadAccess(userContext);
+    }
     const siteFilter = this.resolveAllowedSiteIds(userContext);
     if (siteFilter !== undefined) {
       if (
@@ -1795,6 +1946,7 @@ export class IncidentService {
             [EVIDENCE_TYPE.SNAPSHOT]: 0,
             [EVIDENCE_TYPE.REFERENCE_SNAPSHOT]: 0,
             [EVIDENCE_TYPE.VIDEO_CLIP]: 0,
+            [EVIDENCE_TYPE.RAW_FRAME]: 0,
           },
           totalBytes: 0,
           withChecksumCount: 0,

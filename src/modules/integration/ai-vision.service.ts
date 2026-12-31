@@ -389,6 +389,10 @@ export class AiVisionIntegrationService {
     const refObjectKey = payload.evidence.referenceObjectKey || undefined;
     const hasReference = Boolean(refUrl || refObjectKey);
 
+    const rawUrl = payload.evidence.rawSnapshotUrl || undefined;
+    const rawObjectKey = payload.evidence.rawObjectKey || undefined;
+    const hasRawFrame = Boolean(rawUrl || rawObjectKey);
+
     const createDto: CreateIncidentDto = {
       siteId: camera.siteId,
       zoneId: rawZoneId,
@@ -442,6 +446,32 @@ export class AiVisionIntegrationService {
                 width: frameW,
                 height: frameH,
                 checksum: payload.evidence.referenceChecksum || null,
+              },
+            },
+          }
+        : {}),
+      ...(hasRawFrame
+        ? {
+            initialRawEvidence: {
+              cameraId: camera.id,
+              evidenceType: EVIDENCE_TYPE.RAW_FRAME,
+              storageKey: resolveEvidenceStorageKey(
+                rawObjectKey,
+                rawUrl,
+                camera.siteId,
+                camera.code,
+                `${violationId}_raw.jpg`,
+              ),
+              fileName: path.posix.basename(
+                rawObjectKey || rawUrl?.split("?")[0] || `${violationId}_raw.jpg`,
+              ),
+              mimeType: payload.evidence.mimeType || "image/jpeg",
+              fileSize: payload.evidence.rawFileSize || 0,
+              capturedAt: payload.timestamp,
+              metadata: {
+                width: frameW,
+                height: frameH,
+                checksum: payload.evidence.rawChecksum || null,
               },
             },
           }

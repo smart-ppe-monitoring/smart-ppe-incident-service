@@ -494,6 +494,7 @@ describe("Issue #3: Evidence Fail-Closed BOLA, Server-Side Filters, Summary, Acc
           SNAPSHOT: 3,
           REFERENCE_SNAPSHOT: 0,
           VIDEO_CLIP: 2,
+          RAW_FRAME: 0,
         },
         totalBytes: 1048576,
         withChecksumCount: 4,

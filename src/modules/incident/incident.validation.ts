@@ -140,8 +140,18 @@ export const storageKeySchema = z
 export const createEvidenceSchema = z.object({
   cameraId: uuidSchema,
   evidenceType: z.enum(
-    [EVIDENCE_TYPE.SNAPSHOT, EVIDENCE_TYPE.REFERENCE_SNAPSHOT, EVIDENCE_TYPE.VIDEO_CLIP],
-    { errorMap: () => ({ message: "Loại bằng chứng không hợp lệ (SNAPSHOT | REFERENCE_SNAPSHOT | VIDEO_CLIP)" }) },
+    [
+      EVIDENCE_TYPE.SNAPSHOT,
+      EVIDENCE_TYPE.REFERENCE_SNAPSHOT,
+      EVIDENCE_TYPE.VIDEO_CLIP,
+      EVIDENCE_TYPE.RAW_FRAME,
+    ],
+    {
+      errorMap: () => ({
+        message:
+          "Loại bằng chứng không hợp lệ (SNAPSHOT | REFERENCE_SNAPSHOT | VIDEO_CLIP | RAW_FRAME)",
+      }),
+    },
   ),
   storageKey: storageKeySchema,
   fileName: z
@@ -175,6 +185,7 @@ const evidenceFilterShape = {
       EVIDENCE_TYPE.SNAPSHOT,
       EVIDENCE_TYPE.REFERENCE_SNAPSHOT,
       EVIDENCE_TYPE.VIDEO_CLIP,
+      EVIDENCE_TYPE.RAW_FRAME,
     ])
     .optional(),
   violationType: violationCodeSchema.optional(),
@@ -429,6 +440,35 @@ export const feedbackDatasetQuerySchema = z
     toDate: endDateQuerySchema,
     startDate: startDateQuerySchema,
     endDate: endDateQuerySchema,
+  })
+  .refine(hasValidDateRange, DATE_RANGE_ERROR_OPTIONS);
+
+export const exportYoloDatasetSchema = z
+  .object({
+    siteId: uuidSchema.optional(),
+    cameraId: uuidSchema.optional(),
+    cameraIds: uuidListQuerySchema,
+    violationType: violationCodeSchema.optional(),
+    ruleCategory: ruleCategorySchema.optional(),
+    label: z
+      .enum(["TRUE_VIOLATION", "FALSE_ALARM"], {
+        errorMap: () => ({
+          message: "Nhãn phản hồi chỉ có thể là TRUE_VIOLATION hoặc FALSE_ALARM",
+        }),
+      })
+      .optional(),
+    fromDate: startDateQuerySchema,
+    toDate: endDateQuerySchema,
+    startDate: startDateQuerySchema,
+    endDate: endDateQuerySchema,
+    maxSamples: z.coerce
+      .number()
+      .int()
+      .min(1, "Số mẫu tối thiểu là 1")
+      .max(500, "Tối đa 500 mẫu mỗi lần xuất gói YOLO ZIP")
+      .default(200),
+    emptyFalseAlarmLabels: z.boolean().default(false),
+    includeSnapshotFallback: z.boolean().default(false),
   })
   .refine(hasValidDateRange, DATE_RANGE_ERROR_OPTIONS);
 

@@ -22,6 +22,8 @@ import {
   FeedbackDatasetQueryDto,
   FeedbackDatasetItemDto,
   FeedbackDatasetLabel,
+  FeedbackDatasetPaginationMeta,
+  ExportYoloDatasetDto,
   CreateEvidenceDto,
   EvidenceQueryDto,
   EvidenceSummaryQueryDto,
@@ -244,6 +246,12 @@ export function serializeIncident<T extends Record<string, unknown>>(incident: T
   if (!incident || typeof incident !== "object") return incident;
   const clone: Record<string, unknown> = { ...incident };
   if (Array.isArray(clone.evidences)) {
+    clone.hasRawFrame = clone.evidences.some(
+      (ev: unknown) =>
+        typeof ev === "object" &&
+        ev !== null &&
+        (ev as Record<string, unknown>).evidenceType === EVIDENCE_TYPE.RAW_FRAME,
+    );
     clone.evidences = clone.evidences.map((ev: unknown) =>
       typeof ev === "object" && ev !== null
         ? serializeEvidence(ev as Record<string, unknown>)
@@ -268,6 +276,7 @@ export const SYSTEM_ACTOR_UUID = "00000000-0000-0000-0000-000000000000";
 
 const INCIDENT_LIST_INCLUDE = {
   evidences: {
+    where: { evidenceType: { not: EVIDENCE_TYPE.RAW_FRAME } },
     take: 1,
     orderBy: [{ capturedAt: "asc" as const }, { id: "asc" as const }],
     include: { metadata: true },
@@ -277,7 +286,11 @@ const INCIDENT_LIST_INCLUDE = {
     orderBy: { assignedAt: "desc" as const },
   },
   _count: {
-    select: { evidences: true, comments: true, assignments: true },
+    select: {
+      evidences: { where: { evidenceType: { not: EVIDENCE_TYPE.RAW_FRAME } } },
+      comments: true,
+      assignments: true,
+    },
   },
 };
 
@@ -460,6 +473,37 @@ export class IncidentRepository {
                   frameRate: refEv.metadata.frameRate ?? null,
                   checksum: refEv.metadata.checksum ?? null,
                   aiDetections: refEv.metadata.aiDetections ?? undefined,
+                },
+              });
+            }
+          }
+
+          // Nếu có ảnh gốc sạch RAW_FRAME phục vụ vòng lặp tái huấn luyện YOLO (Active Learning)
+          if (data.initialRawEvidence) {
+            const rawEv = data.initialRawEvidence;
+            const rawEvidence = await tx.evidence.create({
+              data: {
+                incidentId: incident.id,
+                cameraId: rawEv.cameraId || data.cameraId,
+                evidenceType: EVIDENCE_TYPE.RAW_FRAME,
+                storageKey: rawEv.storageKey,
+                fileName: rawEv.fileName,
+                mimeType: rawEv.mimeType,
+                fileSize: rawEv.fileSize ? BigInt(rawEv.fileSize) : BigInt(0),
+                capturedAt: new Date(rawEv.capturedAt),
+              },
+            });
+
+            if (rawEv.metadata) {
+              await tx.evidenceMetadata.create({
+                data: {
+                  evidenceId: rawEvidence.id,
+                  width: rawEv.metadata.width ?? null,
+                  height: rawEv.metadata.height ?? null,
+                  durationSeconds: rawEv.metadata.durationSeconds ?? null,
+                  frameRate: rawEv.metadata.frameRate ?? null,
+                  checksum: rawEv.metadata.checksum ?? null,
+                  aiDetections: rawEv.metadata.aiDetections ?? undefined,
                 },
               });
             }
@@ -1426,17 +1470,21 @@ export class IncidentRepository {
     return emptyResult;
   }
 
-  /**
-   * Truy xuất tập dữ liệu phản hồi Human Review (TRUE_VIOLATION / FALSE_ALARM) phục vụ phân tích & huấn luyện lại mô hình AI (D08.pdf)
-   */
-  async findFeedbackDataset(
-    query: FeedbackDatasetQueryDto,
+  private buildFeedbackDatasetWhere(
+    query: Pick<
+      FeedbackDatasetQueryDto,
+      | "siteId"
+      | "cameraId"
+      | "cameraIds"
+      | "violationType"
+      | "label"
+      | "fromDate"
+      | "toDate"
+      | "startDate"
+      | "endDate"
+    > & { ruleCategory?: string },
     siteFilter?: string[],
-  ): Promise<PaginatedResultDto<FeedbackDatasetItemDto>> {
-    const page = query.page || 1;
-    const limit = query.limit || 50;
-    const pagination = calculatePaginationSkip(page, limit);
-
+  ): IncidentPrisma.IncidentWhereInput {
     const where: IncidentPrisma.IncidentWhereInput = {};
 
     if (query.siteId) {
@@ -1462,8 +1510,8 @@ export class IncidentRepository {
     if (query.violationType) {
       where.violationType = query.violationType;
     }
-    if ((query as any).ruleCategory) {
-      where.ruleCategory = (query as any).ruleCategory;
+    if (query.ruleCategory) {
+      where.ruleCategory = query.ruleCategory;
     }
 
     const fromDate = query.startDate || query.fromDate;
@@ -1510,8 +1558,87 @@ export class IncidentRepository {
       };
     }
 
-    const [total, items] = await Promise.all([
+    return where;
+  }
+
+  private mapFeedbackDatasetItem(item: any): FeedbackDatasetItemDto {
+    const serialized = serializeIncident(item) as any;
+    const reviewEntry = Array.isArray(serialized.statusHistory)
+      ? serialized.statusHistory[0]
+      : undefined;
+    const isFalseAlarm =
+      serialized.status === INCIDENT_STATUS.DISMISSED ||
+      reviewEntry?.newStatus === INCIDENT_STATUS.DISMISSED ||
+      (serialized.status === INCIDENT_STATUS.CLOSED &&
+        serialized.resolvedAt == null &&
+        reviewEntry?.newStatus !== INCIDENT_STATUS.CONFIRMED);
+    const label: FeedbackDatasetLabel = isFalseAlarm
+      ? "FALSE_ALARM"
+      : "TRUE_VIOLATION";
+
+    const evidences = Array.isArray(serialized.evidences)
+      ? serialized.evidences
+      : [];
+    const snapshotEv =
+      evidences.find((e: any) => e?.evidenceType === EVIDENCE_TYPE.SNAPSHOT) ||
+      evidences.find((e: any) => e?.evidenceType !== EVIDENCE_TYPE.RAW_FRAME) ||
+      evidences[0] ||
+      null;
+    const rawEv =
+      evidences.find((e: any) => e?.evidenceType === EVIDENCE_TYPE.RAW_FRAME) ||
+      null;
+
+    return {
+      incidentId: serialized.id,
+      label,
+      status: serialized.status,
+      reviewReason: reviewEntry?.reason ?? null,
+      reviewedBy: reviewEntry?.changedBy ?? null,
+      reviewedAt: reviewEntry?.changedAt ?? null,
+      violationType: serialized.violationType,
+      confidence: serialized.confidence ?? null,
+      trackId: serialized.trackId ?? null,
+      cameraId: serialized.cameraId,
+      siteId: serialized.siteId,
+      detectedAt: serialized.detectedAt,
+      snapshotStorageKey: snapshotEv?.storageKey ?? null,
+      rawFrameStorageKey: rawEv?.storageKey ?? null,
+      hasRawFrame: Boolean(rawEv?.storageKey),
+      evidenceWidth: rawEv?.metadata?.width ?? snapshotEv?.metadata?.width ?? null,
+      evidenceHeight: rawEv?.metadata?.height ?? snapshotEv?.metadata?.height ?? null,
+      aiDetections: (snapshotEv?.metadata?.aiDetections as Record<string, unknown>) ?? null,
+    };
+  }
+
+  /**
+   * Truy xuất tập dữ liệu phản hồi Human Review (TRUE_VIOLATION / FALSE_ALARM) phục vụ phân tích & huấn luyện lại mô hình AI (D08.pdf)
+   */
+  async findFeedbackDataset(
+    query: FeedbackDatasetQueryDto,
+    siteFilter?: string[],
+  ): Promise<{
+    data: FeedbackDatasetItemDto[];
+    meta: FeedbackDatasetPaginationMeta;
+  }> {
+    const page = query.page || 1;
+    const limit = query.limit || 50;
+    const pagination = calculatePaginationSkip(page, limit);
+
+    const where = this.buildFeedbackDatasetWhere(query, siteFilter);
+    const rawFrameWhere: IncidentPrisma.IncidentWhereInput = {
+      AND: [
+        where,
+        {
+          evidences: {
+            some: { evidenceType: EVIDENCE_TYPE.RAW_FRAME },
+          },
+        },
+      ],
+    };
+
+    const [total, rawFrameCount, items] = await Promise.all([
       this.db.incident.count({ where }),
+      this.db.incident.count({ where: rawFrameWhere }),
       this.db.incident.findMany({
         where,
         skip: pagination.skip,
@@ -1533,50 +1660,72 @@ export class IncidentRepository {
       }),
     ]);
 
-    const data: FeedbackDatasetItemDto[] = items.map((item: any) => {
-      const serialized = serializeIncident(item) as any;
-      const reviewEntry = Array.isArray(serialized.statusHistory)
-        ? serialized.statusHistory[0]
-        : undefined;
-      const isFalseAlarm =
-        serialized.status === INCIDENT_STATUS.DISMISSED ||
-        reviewEntry?.newStatus === INCIDENT_STATUS.DISMISSED ||
-        (serialized.status === INCIDENT_STATUS.CLOSED &&
-          serialized.resolvedAt == null &&
-          reviewEntry?.newStatus !== INCIDENT_STATUS.CONFIRMED);
-      const label: FeedbackDatasetLabel = isFalseAlarm
-        ? "FALSE_ALARM"
-        : "TRUE_VIOLATION";
-
-      const evidences = Array.isArray(serialized.evidences)
-        ? serialized.evidences
-        : [];
-      const snapshotEv =
-        evidences.find((e: any) => e?.evidenceType === EVIDENCE_TYPE.SNAPSHOT) ||
-        evidences[0] ||
-        null;
-
-      return {
-        incidentId: serialized.id,
-        label,
-        status: serialized.status,
-        reviewReason: reviewEntry?.reason ?? null,
-        reviewedBy: reviewEntry?.changedBy ?? null,
-        reviewedAt: reviewEntry?.changedAt ?? null,
-        violationType: serialized.violationType,
-        confidence: serialized.confidence ?? null,
-        trackId: serialized.trackId ?? null,
-        cameraId: serialized.cameraId,
-        siteId: serialized.siteId,
-        detectedAt: serialized.detectedAt,
-        snapshotStorageKey: snapshotEv?.storageKey ?? null,
-        aiDetections: (snapshotEv?.metadata?.aiDetections as Record<string, unknown>) ?? null,
-      };
-    });
+    const data: FeedbackDatasetItemDto[] = items.map((item: any) =>
+      this.mapFeedbackDatasetItem(item),
+    );
+    const baseMeta = formatPaginationMeta(pagination.page, pagination.limit, total);
 
     return {
       data,
-      meta: formatPaginationMeta(pagination.page, pagination.limit, total),
+      meta: {
+        ...baseMeta,
+        rawFrameCount,
+        missingRawFrameCount: Math.max(0, total - rawFrameCount),
+      },
+    };
+  }
+
+  /**
+   * Truy xuất lô sự cố đã duyệt để đóng gói gói YOLO ZIP tái huấn luyện (tối đa 500 mẫu).
+   */
+  async findFeedbackDatasetForYoloExport(
+    query: ExportYoloDatasetDto,
+    siteFilter?: string[],
+  ): Promise<{
+    items: FeedbackDatasetItemDto[];
+    totalMatched: number;
+    rawFrameAvailableCount: number;
+  }> {
+    const maxSamples = Math.min(Math.max(Number(query.maxSamples) || 200, 1), 500);
+    const where = this.buildFeedbackDatasetWhere(query, siteFilter);
+    const rawFrameWhere: IncidentPrisma.IncidentWhereInput = {
+      AND: [
+        where,
+        {
+          evidences: {
+            some: { evidenceType: EVIDENCE_TYPE.RAW_FRAME },
+          },
+        },
+      ],
+    };
+
+    const [totalMatched, rawFrameAvailableCount, rows] = await Promise.all([
+      this.db.incident.count({ where }),
+      this.db.incident.count({ where: rawFrameWhere }),
+      this.db.incident.findMany({
+        where,
+        take: maxSamples,
+        orderBy: { detectedAt: "desc" },
+        include: {
+          evidences: {
+            include: { metadata: true },
+            orderBy: { capturedAt: "desc" },
+          },
+          statusHistory: {
+            where: {
+              newStatus: { in: [INCIDENT_STATUS.CONFIRMED, INCIDENT_STATUS.DISMISSED] },
+            },
+            orderBy: { changedAt: "desc" },
+            take: 1,
+          },
+        },
+      }),
+    ]);
+
+    return {
+      items: rows.map((row: any) => this.mapFeedbackDatasetItem(row)),
+      totalMatched,
+      rawFrameAvailableCount,
     };
   }
 
@@ -3022,6 +3171,9 @@ export class IncidentRepository {
 
     if (query.evidenceType) {
       baseWhere.evidenceType = query.evidenceType;
+    } else {
+      // Ẩn ảnh RAW_FRAME khỏi kho bằng chứng mặc định để giữ nguyên UX cặp ảnh SNAPSHOT/REFERENCE_SNAPSHOT
+      baseWhere.evidenceType = { not: EVIDENCE_TYPE.RAW_FRAME };
     }
 
     const fromDate = query.startDate || query.fromDate;
@@ -3214,6 +3366,7 @@ export class IncidentRepository {
       [EVIDENCE_TYPE.SNAPSHOT]: 0,
       [EVIDENCE_TYPE.REFERENCE_SNAPSHOT]: 0,
       [EVIDENCE_TYPE.VIDEO_CLIP]: 0,
+      [EVIDENCE_TYPE.RAW_FRAME]: 0,
     };
 
     for (const row of grouped) {

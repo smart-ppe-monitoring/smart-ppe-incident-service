@@ -7,6 +7,7 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   DeleteObjectCommand,
+  CopyObjectCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { envConfig } from "../../config/env.config";
@@ -48,12 +49,14 @@ export interface EvidenceStorageServiceOptions {
   accessKeyId?: string;
   secretAccessKey?: string;
   forcePathStyle?: boolean;
+  datasetBucket?: string;
 }
 
 export class EvidenceStorageService {
   private readonly client: S3Client;
   private readonly presignClient: S3Client;
   private readonly bucketName: string;
+  private readonly datasetBucketName: string;
 
   constructor(
     s3Client?: S3Client,
@@ -61,6 +64,10 @@ export class EvidenceStorageService {
     options?: EvidenceStorageServiceOptions,
   ) {
     this.bucketName = bucket || envConfig.minio.bucketEvidences || "ppe-evidences";
+    this.datasetBucketName =
+      options?.datasetBucket ||
+      envConfig.minio.bucketDatasets ||
+      "ppe-datasets";
 
     if (s3Client) {
       this.client = s3Client;
@@ -126,6 +133,94 @@ export class EvidenceStorageService {
 
   getBucketName(): string {
     return this.bucketName;
+  }
+
+  getDatasetBucketName(): string {
+    return this.datasetBucketName;
+  }
+
+  /**
+   * Sao chép tệp bằng chứng (vd: raw_frame) từ bucket bằng chứng sang bucket dataset tái huấn luyện.
+   */
+  async copyEvidenceToDatasetBucket(
+    sourceStorageKey: string,
+    destStorageKey: string,
+  ): Promise<void> {
+    const encodedSource = sourceStorageKey
+      .replace(/^\/+/, "")
+      .split("/")
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+    const command = new CopyObjectCommand({
+      Bucket: this.datasetBucketName,
+      Key: destStorageKey.replace(/^\/+/, ""),
+      CopySource: `${this.bucketName}/${encodedSource}`,
+    });
+    await this.client.send(command, {
+      abortSignal: AbortSignal.timeout(15_000),
+    });
+  }
+
+  /**
+   * Tải buffer dữ liệu (nhãn YOLO, metadata sidecar, gói ZIP export) lên bucket dataset.
+   */
+  async uploadDatasetBuffer(
+    storageKey: string,
+    buffer: Buffer,
+    mimeType: string,
+    metadata?: Record<string, string>,
+  ): Promise<UploadBufferResult> {
+    const checksum = this.calculateSha256(buffer);
+    const cleanKey = storageKey.replace(/^\/+/, "");
+
+    const command = new PutObjectCommand({
+      Bucket: this.datasetBucketName,
+      Key: cleanKey,
+      Body: buffer,
+      ContentType: mimeType,
+      Metadata: {
+        "sha256-checksum": checksum,
+        ...(metadata || {}),
+      },
+    });
+
+    await this.client.send(command, {
+      abortSignal: AbortSignal.timeout(30_000),
+    });
+
+    return {
+      storageKey: cleanKey,
+      fileSize: buffer.length,
+      checksum,
+    };
+  }
+
+  /**
+   * Sinh Presigned GET URL để tải gói dataset từ bucket `ppe-datasets`.
+   */
+  async getDatasetPresignedDownloadUrl(
+    storageKey: string,
+    expiresInSeconds: number = 3600,
+    originalFileName?: string,
+  ): Promise<string> {
+    let contentDisposition: string | undefined = undefined;
+    if (originalFileName) {
+      const asciiFallback = originalFileName
+        .replace(/[^\x20-\x7E]/g, "_")
+        .replace(/["\\]/g, "");
+      const utf8Encoded = encodeURIComponent(originalFileName);
+      contentDisposition = `attachment; filename="${asciiFallback}"; filename*=UTF-8''${utf8Encoded}`;
+    }
+
+    const command = new GetObjectCommand({
+      Bucket: this.datasetBucketName,
+      Key: storageKey.replace(/^\/+/, ""),
+      ResponseContentDisposition: contentDisposition,
+    });
+
+    return getSignedUrl(this.presignClient, command, {
+      expiresIn: expiresInSeconds,
+    });
   }
 
   /**

@@ -128,6 +128,8 @@ export const envSchema = z
     MINIO_SECRET_ACCESS_KEY: z.string().default(""),
     PPE_MINIO_BUCKET_EVIDENCES: z.string().default("ppe-evidences"),
     MINIO_BUCKET_EVIDENCES: z.string().default(""),
+    PPE_MINIO_BUCKET_DATASETS: z.string().default("ppe-datasets"),
+    MINIO_BUCKET_DATASETS: z.string().default(""),
     PPE_MINIO_FORCE_PATH_STYLE: z.string().default("true"),
     MINIO_FORCE_PATH_STYLE: z.string().default(""),
 
@@ -512,6 +514,10 @@ export const envConfig = {
       _env.MINIO_SECRET_ACCESS_KEY.trim() || _env.PPE_MINIO_ROOT_PASSWORD,
     bucketEvidences:
       _env.MINIO_BUCKET_EVIDENCES.trim() || _env.PPE_MINIO_BUCKET_EVIDENCES,
+    bucketDatasets:
+      _env.MINIO_BUCKET_DATASETS.trim() ||
+      _env.PPE_MINIO_BUCKET_DATASETS ||
+      "ppe-datasets",
     forcePathStyle:
       _env.MINIO_FORCE_PATH_STYLE.trim() !== ""
         ? _env.MINIO_FORCE_PATH_STYLE !== "false"

@@ -5,6 +5,7 @@ import {
   incidentQuerySchema,
   incidentStatusCountsQuerySchema,
   feedbackDatasetQuerySchema,
+  exportYoloDatasetSchema,
   incidentIdParamSchema,
   batchReviewIncidentsSchema,
   batchAssignIncidentsSchema,
@@ -305,7 +306,7 @@ export function registerIncidentOpenApi(): void {
     method: "get",
     path: "/incidents/feedback-dataset",
     tags: ["Incidents"],
-    summary: "Truy xuất tập mẫu phản hồi True Violation / False Alarm kèm ảnh & aiDetections phục vụ huấn luyện lại mô hình AI (D08)",
+    summary: "Truy xuất tập mẫu phản hồi True Violation / False Alarm kèm ảnh gốc raw_frame & aiDetections phục vụ huấn luyện lại mô hình AI (D08)",
     security: [{ BearerAuth: [] }],
     request: { query: feedbackDatasetQuerySchema },
     responses: {
@@ -321,7 +322,38 @@ export function registerIncidentOpenApi(): void {
                 page: z.number(),
                 limit: z.number(),
                 totalPages: z.number(),
+                rawFrameCount: z.number().optional(),
+                missingRawFrameCount: z.number().optional(),
               }),
+            }),
+          },
+        },
+      },
+    },
+  });
+
+  openapiRegistry.registerPath({
+    method: "post",
+    path: "/incidents/feedback-dataset/export-yolo",
+    tags: ["Incidents"],
+    summary: "Đóng gói YOLO Dataset ZIP từ ảnh gốc raw_frame đã thẩm duyệt, lưu vào ppe-datasets/exports/ và trả Presigned URL",
+    security: [{ BearerAuth: [] }],
+    request: {
+      body: {
+        content: {
+          "application/json": { schema: exportYoloDatasetSchema },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: "Đóng gói YOLO Dataset ZIP thành công",
+        content: {
+          "application/json": {
+            schema: z.object({
+              success: z.boolean(),
+              message: z.string(),
+              data: z.any(),
             }),
           },
         },
